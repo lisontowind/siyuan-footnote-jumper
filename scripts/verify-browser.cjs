@@ -802,7 +802,7 @@ function setupHost(modules) {
             if (native.textContent !== '[1]' || !native.matches('[data-type~="sup"][data-type~="strong"]')) throw Error('Native sup/style controls were not applied');
             if (native.style.color !== 'red' || native.dataset.id !== 'd') throw Error('Inline style or target lost');
             const before = getComputedStyle(native).fontSize;
-            h.jumper.styleNativeFootnotes(block, h.jumper.collectDefinitions(h.mainElement));
+            h.jumper.styleNativeFootnotes(block, h.jumper.nativeFootnoteTargets(h.jumper.collectDefinitions(h.mainElement)));
             if (native.classList.contains('siyuan-footnote-native-ref') || getComputedStyle(native).fontSize !== before) throw Error('Native sup was enhanced twice');
         });
         await page.getByRole("tab", {name: "设置", exact: true}).click();
@@ -981,6 +981,33 @@ function setupHost(modules) {
         assert.equal(await page.locator('[data-note-key="large-note-0"]').getAttribute('aria-pressed'), 'true');
         assert.equal(await page.evaluate(() => h.transactions.length), 0);
         console.log('Large sidebar passed: 1000 notes and 1125 references indexed, initial note/reference rows 40/30, scroll loading and DOM/focus reuse.');
+        const recycled = await page.evaluate(async () => {
+            const sidebar = h.manager.sidebar, editor = sidebar.protyle;
+            const list = document.querySelector('.siyuan-footnote-sidebar__list');
+            document.querySelector('[data-panel-content="notes"]').scrollTop = 0;
+            let maximum = 0;
+            const frames = async () => {for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);};
+            for (let step = 0; step < 28; step++) {
+                list.scrollTop = list.scrollHeight;
+                await frames();
+                maximum = Math.max(maximum, list.querySelectorAll('[data-note-key]').length);
+            }
+            const reachedEnd = sidebar.noteRows.limit === 1000;
+            for (let step = 0; step < 28; step++) {
+                list.scrollTop = 0;
+                await frames();
+                maximum = Math.max(maximum, list.querySelectorAll('[data-note-key]').length);
+            }
+            return {maximum, reachedEnd, reachedStart: sidebar.noteRows.start === 0,
+                sameEditor: sidebar.protyle === editor,
+                selected: list.querySelector('[data-note-key="large-note-0"]')?.getAttribute('aria-pressed')};
+        });
+        assert.ok(recycled.maximum <= 201, JSON.stringify(recycled));
+        assert.equal(recycled.reachedEnd, true, JSON.stringify(recycled));
+        assert.equal(recycled.reachedStart, true, JSON.stringify(recycled));
+        assert.equal(recycled.sameEditor, true);
+        assert.equal(recycled.selected, 'true');
+        console.log(`Bounded scrolling passed: all 1000 notes traversed in both directions, at most ${recycled.maximum} rows mounted, selection and editor retained.`);
         await page.evaluate(async () => {
             h.manager.revision++;
             await h.reset(h.block('body', '正文 [^1]') + h.block('d', '[^1]: 内容'));

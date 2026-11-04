@@ -185,6 +185,7 @@ export class FootnoteManager {
     private readonly handleSwitch = (event: CustomEvent<{protyle: IProtyle}>) => {
         const protyle = event.detail.protyle;
         if (this.isSidebar(protyle) || !protyle?.block?.rootID) return;
+        this.pruneDocumentCaches(protyle.block.rootID);
         if (this.main?.protyle !== protyle || this.mainRootId !== protyle.block.rootID) {
             this.cancelPanelRefresh();
             this.revision++;
@@ -204,6 +205,7 @@ export class FootnoteManager {
         this.schedule(300);
     };
     private readonly handleDestroyed = (event: CustomEvent<{protyle: IProtyle}>) => {
+        this.pruneDocumentCaches(undefined, event.detail.protyle);
         if (event.detail.protyle !== this.main?.protyle) return;
         this.cancelPanelRefresh();
         this.main = undefined;
@@ -211,6 +213,15 @@ export class FootnoteManager {
         this.sidebar?.clear();
         this.schedule(100);
     };
+
+    private pruneDocumentCaches(keepRootId?: string, closing?: IProtyle) {
+        const roots = new Set(getAllEditor().map((editor) => editor?.protyle)
+            .filter((protyle) => protyle && protyle !== closing && protyle.wysiwyg?.element?.isConnected && !this.isSidebar(protyle))
+            .map((protyle) => protyle.block?.rootID));
+        if (keepRootId) roots.add(keepRootId);
+        for (const rootId of this.previousLabels.keys()) if (!roots.has(rootId)) this.previousLabels.delete(rootId);
+        this.sidebar?.retainDocuments(roots);
+    }
 
     private readonly handleKernel = (event: CustomEvent<{cmd: string; data?: unknown}>) => {
         if (["transactions", "refresh", "syncFinish"].indexOf(event.detail.cmd) < 0) return;
@@ -282,6 +293,7 @@ export class FootnoteManager {
         const editor = getActiveEditor();
         if (!editor?.protyle?.block?.rootID || this.isSidebar(editor.protyle)) return;
         if (editor !== this.main || editor.protyle.block.rootID !== this.mainRootId) {
+            this.pruneDocumentCaches(editor.protyle.block.rootID);
             this.cancelPanelRefresh();
             this.revision++;
             this.pendingSelection = undefined;
@@ -342,7 +354,9 @@ export class FootnoteManager {
         }
         if (ignored.size) snapshot = buildDocumentSnapshot(rootId, dom, overlays, ignored, previous);
         for (const note of snapshot.notes) if (note.blockId && !previous.has(note.blockId)) previous.set(note.blockId, note.label);
-        this.previousLabels.set(rootId, previous);
+        if (!this.disposed && editor.protyle.block.rootID === rootId && editor.protyle.wysiwyg.element.isConnected) {
+            this.previousLabels.set(rootId, previous);
+        }
         return snapshot;
     }
 

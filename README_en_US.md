@@ -67,7 +67,7 @@ Only a top-level ordered list at the end of the document is recognized as a foot
 
 In a body paragraph or heading, choose `/` → **Insert footnote (插入脚注)**. Search existing footnotes by number or their full content. Numbers can be entered as `12`, `[^12]`, or `[12]`. Select an item with the arrow keys or by clicking it, then click **Insert footnote** to confirm. Pressing Enter in the search field only moves focus to the confirmation button. Duplicate numbers and missing definitions display an explanation and cannot be reused. Esc or **Cancel (取消)** closes the dialog and restores the original slash selection without changing the note.
 
-The candidate list initially renders 40 items. Scrolling near either edge loads adjacent batches while preserving existing rows and the current selection. Search and counts cover every footnote in the current document. The arrow keys can select across batches and bring the target into view. Changing the search starts again from the first batch. Closing the dialog stops scroll loading.
+The candidate list initially renders 40 items. Scrolling near either edge loads adjacent batches, retaining at most five batches. Recycling distant rows preserves the visible position and current selection. Search and counts cover every footnote in the current document. The arrow keys can select across batches and bring the target into view. Changing the search starts again from the first batch. Closing the dialog stops scroll loading.
 
 To create a footnote, select **Create a new footnote (新建一条脚注)**. This expands the **New footnote content (新脚注内容)** field and changes the confirmation button to **Create footnote (新建脚注)**. Enter content or leave it empty, then click the button. A number is assigned automatically, and the content is saved as plain text. Switching back to an existing footnote restores the Insert footnote button and retains your new-footnote draft. A search with no matches automatically enters creation mode; the search text is not copied into the footnote. Selecting, typing, and switching modes do not change the note until you click the confirmation button.
 
@@ -81,7 +81,7 @@ To create a footnote, select **Create a new footnote (新建一条脚注)**. Thi
 
 The sidebar has **Footnotes (脚注)** and **Settings (设置)** panels. Footnotes contains number lookup, the footnote list, the original block editor, and referring paragraphs. Settings contains reference preferences, normalization, format checks, and duplicate-number checks. Each panel scrolls independently. Switching panels preserves the selected footnote and editing state; incremental footnote-list rendering pauses while Settings is open.
 
-The footnote list initially loads 40 items, and referring paragraphs initially load 30. Scrolling near the top or bottom automatically loads adjacent batches without a load button. Counts and full-document format checks always cover the whole document. Refreshing reuses unchanged list items and preserves the scroll position and original block editor. Switching the main document updates the panel; editing in the sidebar does not change which document is being managed.
+The footnote list initially loads 40 items, and referring paragraphs initially load 30. Scrolling near the top or bottom automatically loads adjacent batches without a load button, retaining at most five batches plus the selected footnote. Recycling distant rows preserves the visible position. Counts and full-document format checks always cover the whole document. Refreshing reuses unchanged list items and preserves the scroll position and original block editor. Switching the main document updates the panel; editing in the sidebar does not change which document is being managed.
 
 ![Footnotes panel: number lookup, footnote list and reference counts, original block editor, and referring paragraphs](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/02-sidebar.png)
 
@@ -197,8 +197,16 @@ Code, embedded-document content, ordinary block references, and references to ot
 
 ## Installation and updates
 
-Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.12**.
+Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.13**.
 
-This version reduces the release package size by loading English guide images from fixed GitHub URLs, just like the Chinese guide. Plugin behavior is unchanged from v0.2.11.
+This version fixes asynchronous initialization after unloading and improves long-list rendering, native reference refreshes and document cache cleanup. Footnote and insertion candidate lists retain at most five adjacent batches, with the selected footnote retained separately. Browser tests traversing all 1000 footnotes in both directions mount at most 201 rows while preserving the visible position and original block editor. Development checks now have a combined command and CI.
 
 The illustrated guide includes seven English images covering insertion, the Footnotes panel, Settings, preview and navigation, normalization, number refresh, and table saving. Images use public GitHub URLs pinned to v0.2.11, where these illustrations were published. They are not bundled with the plugin and require an internet connection to view.
+
+## Development and validation
+
+Use Node.js 22 and run `npm ci` to install the locked development dependencies. `npm run check` runs type checking, unit tests and the production build in sequence. Type checking is also available separately with `npm run typecheck`.
+
+For browser regression tests, run `npx playwright install chromium` once, then `npm run test:browser`. Linux CI installs the browser and its system dependencies with `npx playwright install --with-deps chromium`. Set `FOOTNOTE_BROWSER_EXECUTABLE` to use an existing browser executable, or `FOOTNOTE_PLAYWRIGHT` to override the Playwright module path.
+
+`npm run test:kernel` starts a real SiYuan kernel in an isolated temporary workspace without opening your usual notebooks. It uses the standard Windows installation path by default; set `FOOTNOTE_KERNEL` for another location. Test artifacts are written under `dist/`.

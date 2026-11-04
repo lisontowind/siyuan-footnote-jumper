@@ -22,6 +22,7 @@ const ACTIVE_REFRESH_DELAY = 1000;
 const INACTIVE_REFRESH_DELAY = 200;
 const TOOLTIP_HIDE_DELAY = 300;
 const TABLE_EDIT_MESSAGE = TABLE_SAVE_MESSAGE;
+const BLOCK_ROOT_CACHE_LIMIT = 20000;
 
 interface FootnoteSettings {
     enabled: boolean;
@@ -133,11 +134,34 @@ export default class FootnoteJumperPlugin extends Plugin {
         const protyle = event.detail.protyle;
         if (protyle?.wysiwyg?.element?.closest("[data-footnote-sidebar]")) return;
         this.registerEditor(protyle);
+        this.pruneDocumentCaches(protyle.block?.rootID);
         if (this.enabled && protyle.wysiwyg?.element) {
             this.markEditorDirty(protyle.wysiwyg.element);
             this.scheduleRefresh(50);
         }
     };
+
+    private readonly handleProtyleDestroyed = (event: CustomEvent<{protyle: IProtyle}>) => {
+        this.pruneDocumentCaches(undefined, event.detail.protyle);
+    };
+
+    private pruneDocumentCaches(keepRootId?: string, closing?: IProtyle) {
+        const roots = new Set(getAllEditor().map((editor) => editor?.protyle)
+            .filter((protyle) => protyle && protyle !== closing && protyle.wysiwyg?.element?.isConnected
+                && !protyle.wysiwyg.element.closest("[data-footnote-sidebar]"))
+            .map((protyle) => protyle.block?.rootID));
+        if (keepRootId) roots.add(keepRootId);
+        for (const rootId of this.documentDefinitions.keys()) if (!roots.has(rootId)) this.documentDefinitions.delete(rootId);
+        for (const rootId of this.definitionRefreshAfter.keys()) if (!roots.has(rootId)) this.definitionRefreshAfter.delete(rootId);
+        for (const rootId of this.definitionDirtyRoots) if (!roots.has(rootId)) this.definitionDirtyRoots.delete(rootId);
+        for (const [id, rootId] of this.blockRootIds) if (!roots.has(rootId)) this.blockRootIds.delete(id);
+    }
+
+    private rememberBlockRoot(id: string, rootId: string) {
+        this.blockRootIds.delete(id);
+        this.blockRootIds.set(id, rootId);
+        if (this.blockRootIds.size > BLOCK_ROOT_CACHE_LIMIT) this.blockRootIds.delete(this.blockRootIds.keys().next().value);
+    }
 
     private readonly handleKernelMessage = (event: CustomEvent<{cmd: string; data?: KernelTransaction | KernelTransaction[]}>) => {
         if (["transactions", "refresh", "syncFinish"].indexOf(event.detail.cmd) < 0) {
@@ -172,6 +196,7 @@ export default class FootnoteJumperPlugin extends Plugin {
                     roots.add(rootId);
                 }
                 this.markOperationDirty(rootId, operation.id);
+                if (operation.action === "delete") this.blockRootIds.delete(operation.id);
             }
         }
         // Synchronization and unrecognized payloads retain the conservative fallback.
@@ -419,7 +444,9 @@ export default class FootnoteJumperPlugin extends Plugin {
     }
 
     async onLayoutReady() {
+        if (this.unloaded) return;
         await this.loadSettings();
+        if (this.unloaded) return;
 
         for (const editor of getAllEditor()) {
             this.registerEditor(editor?.protyle);
@@ -427,6 +454,7 @@ export default class FootnoteJumperPlugin extends Plugin {
         this.eventBus.on("loaded-protyle-static", this.handleProtyleLoaded);
         this.eventBus.on("loaded-protyle-dynamic", this.handleProtyleLoaded);
         this.eventBus.on("switch-protyle", this.handleProtyleLoaded);
+        this.eventBus.on("destroy-protyle", this.handleProtyleDestroyed);
         this.eventBus.on("ws-main", this.handleKernelMessage);
 
         document.addEventListener("click", this.handleDocumentClick, true);
@@ -456,6 +484,7 @@ export default class FootnoteJumperPlugin extends Plugin {
 
     onunload() {
         this.unloaded = true;
+        this.enabled = false;
         this.footnoteManager?.destroy();
         this.footnoteManager = undefined;
         this.documentDefinitions.clear();
@@ -465,11 +494,15 @@ export default class FootnoteJumperPlugin extends Plugin {
         this.eventBus.off("loaded-protyle-static", this.handleProtyleLoaded);
         this.eventBus.off("loaded-protyle-dynamic", this.handleProtyleLoaded);
         this.eventBus.off("switch-protyle", this.handleProtyleLoaded);
+        this.eventBus.off("destroy-protyle", this.handleProtyleDestroyed);
         this.eventBus.off("ws-main", this.handleKernelMessage);
         window.clearTimeout(this.refreshTimer);
         this.refreshTimer = 0;
         this.refreshTimerAt = 0;
         this.observer?.disconnect();
+        this.dirtyBlocks.clear();
+        this.activeBlock = undefined;
+        this.activeBlockId = undefined;
         document.removeEventListener("click", this.handleDocumentClick, true);
         document.removeEventListener("pointerdown", this.handlePointerDown, true);
         document.removeEventListener("pointerup", this.handlePointerUp, true);
@@ -491,6 +524,7 @@ export default class FootnoteJumperPlugin extends Plugin {
     private async loadSettings() {
         try {
             const settings = await this.loadData(STORAGE_NAME) as FootnoteSettings;
+            if (this.unloaded) return;
             if (typeof settings?.enabled === "boolean") {
                 this.jumpStyleEnabled = settings.enabled;
             }
@@ -513,6 +547,7 @@ export default class FootnoteJumperPlugin extends Plugin {
         } catch (error) {
             console.warn(`[${this.name}] load settings failed`, error);
         }
+        if (this.unloaded) return;
         this.applyEnabled(this.preferences.format === "text" && this.jumpStyleEnabled);
         this.footnoteManager?.updateJumpStyle(this.jumpStyleEnabled);
         this.footnoteManager?.updatePreferences();
@@ -543,6 +578,7 @@ export default class FootnoteJumperPlugin extends Plugin {
     }
 
     private applyEnabled(enabled: boolean) {
+        if (this.unloaded) return;
         if (this.enabled === enabled) {
             return;
         }
@@ -1118,6 +1154,7 @@ export default class FootnoteJumperPlugin extends Plugin {
         const editors = Array.from(document.querySelectorAll<HTMLElement>(".protyle-wysiwyg"))
             .filter((editor) => !editor.closest("[data-footnote-sidebar]"));
         const definitionsByEditor = new Map<HTMLElement, Map<string, FootnoteDefinition>>();
+        const nativeTargetsByEditor = new Map<HTMLElement, Set<string>>();
         for (const editor of getAllEditor()) {
             this.registerEditor(editor?.protyle);
         }
@@ -1132,6 +1169,7 @@ export default class FootnoteJumperPlugin extends Plugin {
             }
             const definitions = this.collectDefinitions(editor);
             definitionsByEditor.set(editor, definitions);
+            nativeTargetsByEditor.set(editor, this.nativeFootnoteTargets(definitions));
 
             const signature = Array.from(definitions.values())
                 .map((definition) => JSON.stringify(definition.candidates || [
@@ -1192,7 +1230,7 @@ export default class FootnoteJumperPlugin extends Plugin {
                         block.dataset.footnoteId = parsed.id;
                     }
                     this.wrapReferences(block, definitions);
-                    this.styleNativeFootnotes(block, definitions);
+                    this.styleNativeFootnotes(block, nativeTargetsByEditor.get(editor));
                 }
 
                 if (tooltipId) {
@@ -1424,9 +1462,9 @@ export default class FootnoteJumperPlugin extends Plugin {
             if (!this.editorProtyles.has(element)) {
                 const rootId = protyle.block?.rootID;
                 if (rootId) {
-                    this.blockRootIds.set(rootId, rootId);
+                    this.rememberBlockRoot(rootId, rootId);
                     for (const block of Array.from(element.querySelectorAll<HTMLElement>("[data-node-id]"))) {
-                        this.blockRootIds.set(block.dataset.nodeId, rootId);
+                        this.rememberBlockRoot(block.dataset.nodeId, rootId);
                     }
                 }
             }
@@ -1434,14 +1472,18 @@ export default class FootnoteJumperPlugin extends Plugin {
         }
     }
 
-    private styleNativeFootnotes(block: HTMLElement, definitions: Map<string, FootnoteDefinition>) {
-        const targetIds = new Set<string>();
+    private nativeFootnoteTargets(definitions: Map<string, FootnoteDefinition>) {
+        const targets = new Set<string>();
         for (const definition of definitions.values()) {
             for (const candidate of definition.candidates || [definition]) {
-                targetIds.add(candidate.blockId);
-                if (candidate.itemId) targetIds.add(candidate.itemId);
+                targets.add(candidate.blockId);
+                if (candidate.itemId) targets.add(candidate.itemId);
             }
         }
+        return targets;
+    }
+
+    private styleNativeFootnotes(block: HTMLElement, targetIds: Set<string>) {
         for (const native of Array.from(block.querySelectorAll<HTMLElement>('[data-type~="block-ref"]'))) {
             if (native.closest("[data-node-id]") !== block
                 || native.closest('[data-type="NodeBlockQueryEmbed"], [data-type~="code"], code, pre')) continue;
@@ -1450,6 +1492,7 @@ export default class FootnoteJumperPlugin extends Plugin {
     }
 
     private ensureDocumentDefinitions(rootId: string) {
+        if (this.unloaded) return Promise.resolve();
         let state = this.documentDefinitions.get(rootId);
         if (state?.loading) {
             return state.loading;
@@ -1484,8 +1527,8 @@ export default class FootnoteJumperPlugin extends Plugin {
             current.definitions = definitions;
             for (const definition of definitions.values()) {
                 for (const candidate of definition.candidates || [definition]) {
-                    this.blockRootIds.set(candidate.blockId, rootId);
-                    if (candidate.itemId) this.blockRootIds.set(candidate.itemId, rootId);
+                    this.rememberBlockRoot(candidate.blockId, rootId);
+                    if (candidate.itemId) this.rememberBlockRoot(candidate.itemId, rootId);
                 }
             }
             // An interaction may query before the asynchronous SQL index catches

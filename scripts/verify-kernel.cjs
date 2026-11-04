@@ -50,17 +50,31 @@ function canonical(dom) {
     let logs = "";
     const kernel = spawn(process.env.FOOTNOTE_KERNEL || "C:\\Program Files\\SiYuan\\resources\\kernel\\SiYuan-Kernel.exe",
         ["--workspace", data, "--home-dir", home, "serve", "--port", String(port), "--safe-mode"], {windowsHide: true});
-    const api = (name, body = {}) => new Promise((resolve, reject) => {
+    const requestAPI = (name, body = {}) => new Promise((resolve, reject) => {
         const request = https.request(`https://127.0.0.1:${port}/api/${name}`, {
             method: "POST", rejectUnauthorized: false, headers: {"Content-Type": "application/json"},
         }, response => {
             let text = ""; response.on("data", data => text += data);
             response.on("end", () => {try {const value = JSON.parse(text);
+                if (value.code !== 0 && value.data?.reason === "indexUnavailable") {
+                    const error = new Error(`${name}: ${text}`); error.reason = "indexUnavailable"; throw error;
+                }
                 assert.equal(value.code, 0, `${name}: ${text}`); resolve(value.data);
             } catch (error) {reject(error);}});
         });
         request.on("error", reject); request.end(JSON.stringify(body));
     });
+    const api = async (name, body = {}) => {
+        // A newly created notebook may acknowledge creation before its metadata
+        // index is ready. Retry only the explicit precondition failure.
+        for (let attempt = 0; ; attempt++) {
+            try {return await requestAPI(name, body);}
+            catch (error) {
+                if (error.reason !== "indexUnavailable" || attempt >= 49) throw error;
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+        }
+    };
     try {
         await new Promise((resolve, reject) => {
             const timeout = setTimeout(() => reject(Error("Kernel startup timeout: " + logs)), 30000);

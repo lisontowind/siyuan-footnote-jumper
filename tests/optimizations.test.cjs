@@ -80,11 +80,80 @@ function host() {
         plugin.registerEditor(editor.protyle);
         return element;
     };
-    return {plugin, document, addEditor, messages, opens, menus, confirmations, transactions, requests, timers, api,
+    return {plugin, document, hostWindow, addEditor, messages, opens, menus, confirmations, transactions, requests, timers, api,
         setDOM: (html) => {documentDOM = html;}, setRows: (rows) => {sqlRows = rows;},
         advance: (ms) => {now += ms;}, setActive: (index) => {active = editors[index];},
         runTimer: (id) => {const timer = timers.get(id); timers.delete(id); timer?.callback();}};
 }
+
+test("unloading while settings load cannot restore listeners, observers or enhancements", async () => {
+    for (const fail of [false, true]) {
+        const h = host(); let resolve, reject, registrations = 0;
+        h.plugin.eventBus = {on() {registrations++;}, off() {}};
+        h.hostWindow.addEventListener = () => {registrations++;};
+        h.hostWindow.removeEventListener = () => {};
+        const add = h.document.addEventListener.bind(h.document);
+        h.document.addEventListener = (...args) => {registrations++; return add(...args);};
+        h.plugin.loadData = () => new Promise((done, failed) => {resolve = done; reject = failed;});
+        const loading = h.plugin.onLayoutReady();
+        h.plugin.onunload();
+        if (fail) reject(new Error('settings unavailable'));
+        else resolve({preferences: {format: 'text'}});
+        await loading;
+        assert.equal(registrations, 0);
+        assert.equal(h.plugin.enabled, false);
+        assert.equal(h.plugin.observer, undefined);
+        assert.equal(h.timers.size, 0);
+        assert.equal(h.plugin.dirtyBlocks.size, 0);
+    }
+});
+
+test("closing documents releases their caches and discards their pending definition responses", async () => {
+    const h = host();
+    const keep = h.addEditor('keep', block('keep-body', '正文'));
+    h.setRows([{id: 'keep-note', content: '[^1]: retained'}]);
+    await h.plugin.ensureDocumentDefinitions('keep');
+    const closing = h.addEditor('closing', block('closing-body', '正文'));
+    let finish;
+    h.setRows(() => new Promise(resolve => {finish = resolve;}));
+    const loading = h.plugin.ensureDocumentDefinitions('closing');
+    h.plugin.definitionRefreshAfter.set('closing', 100);
+    h.plugin.definitionDirtyRoots.add('closing');
+    closing.remove();
+    h.plugin.handleProtyleDestroyed({detail: {protyle: h.plugin.editorProtyles.get(closing)}});
+    finish([{id: 'stale-note', content: '[^1]: stale'}]); await loading;
+    assert.equal(h.plugin.documentDefinitions.has('closing'), false);
+    assert.equal(h.plugin.definitionRefreshAfter.has('closing'), false);
+    assert.equal(h.plugin.definitionDirtyRoots.has('closing'), false);
+    assert.equal(h.plugin.blockRootIds.has('closing-body'), false);
+    assert.equal(h.plugin.blockRootIds.has('stale-note'), false);
+    assert.equal(h.plugin.documentDefinitions.get('keep').definitions.get('1').content, 'retained');
+    assert.equal(h.plugin.blockRootIds.get('keep-body'), 'keep');
+    assert.equal(keep.isConnected, true);
+});
+
+test("block-root hints have a fixed capacity without discarding recently refreshed hints", () => {
+    const h = host();
+    for (let i = 0; i < 20000; i++) h.plugin.rememberBlockRoot(String(i), 'doc');
+    h.plugin.rememberBlockRoot('0', 'doc');
+    h.plugin.rememberBlockRoot('new', 'other');
+    assert.equal(h.plugin.blockRootIds.size, 20000);
+    assert.equal(h.plugin.blockRootIds.has('1'), false);
+    assert.equal(h.plugin.blockRootIds.get('0'), 'doc');
+    assert.equal(h.plugin.blockRootIds.get('new'), 'other');
+});
+
+test("a refresh builds native reference targets once for each editor", () => {
+    const h = host();
+    const editor = h.addEditor('doc', Array.from({length: 80}, (_, i) => block(`body-${i}`,
+        '<span data-type="block-ref" data-id="note" data-subtype="s">[^1]</span>')).join('') + block('note', '[^1]: note'));
+    h.plugin.ensureDocumentDefinitions = async () => {};
+    const original = h.plugin.nativeFootnoteTargets.bind(h.plugin); let builds = 0;
+    h.plugin.nativeFootnoteTargets = definitions => {builds++; return original(definitions);};
+    h.plugin.markEditorDirty(editor); h.plugin.refresh();
+    assert.equal(builds, 1);
+    assert.equal(editor.querySelectorAll('.siyuan-footnote-native-ref').length, 80);
+});
 
 test("duplicate definitions survive SQL page boundaries with stable candidates", async () => {
     const rows = Array.from({length: 257}, (_, i) => ({id: String(i).padStart(5, "0"),
@@ -304,7 +373,7 @@ test("native footnote styling keeps block identity and is removed from both tran
         + '<span data-type="block-ref" data-id="ordinary">ordinary</span>') + block("def", "[^1]: note"));
     const body = editor.firstElementChild;
     const defs = h.plugin.collectDefinitions(editor);
-    h.plugin.styleNativeFootnotes(body, defs);
+    h.plugin.styleNativeFootnotes(body, h.plugin.nativeFootnoteTargets(defs));
     assert.equal(body.querySelectorAll(".siyuan-footnote-native-ref").length, 1);
     assert.equal(body.querySelector(".siyuan-footnote-native-ref").dataset.id, "def");
     assert.equal(body.querySelector('[data-id="ordinary"]').className, "");
@@ -368,7 +437,7 @@ test("numeric native anchors to unloaded footnote items receive the same styling
     await h.plugin.ensureDocumentDefinitions("doc");
     const definitions = h.plugin.collectDefinitions(editor);
     assert.equal(definitions.get("1").itemId, "item");
-    h.plugin.styleNativeFootnotes(editor.firstElementChild, definitions);
+    h.plugin.styleNativeFootnotes(editor.firstElementChild, h.plugin.nativeFootnoteTargets(definitions));
     assert.deepEqual(Array.from(editor.querySelectorAll(".siyuan-footnote-native-ref"), ref => ref.dataset.id), ["item", "note"]);
     assert.deepEqual(Array.from(editor.querySelectorAll(".siyuan-footnote-native-ref"), ref => ref.textContent), ["[1]", "[1]"]);
     h.plugin.cleanupBlock(editor.firstElementChild);
@@ -462,7 +531,7 @@ test("native superscript markers retain navigation without receiving another sup
     const body = editor.querySelector('[data-node-id="body"]');
     const definitions = h.plugin.collectDefinitions(editor);
     h.plugin.wrapReferences(body, definitions);
-    h.plugin.styleNativeFootnotes(body, definitions);
+    h.plugin.styleNativeFootnotes(body, h.plugin.nativeFootnoteTargets(definitions));
     const text = Array.from(body.querySelectorAll('.siyuan-footnote-ref'));
     assert.equal(text.length, 4);
     assert.deepEqual(text.map(r => r.classList.contains('siyuan-footnote-ref--native-sup')), [true, true, true, false]);

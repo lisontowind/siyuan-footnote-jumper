@@ -93,9 +93,13 @@ export class IncrementalList<T> {
 
     private readonly loadEarlier = () => {
         if (!this.active || this.start === 0) return;
-        const anchor = this.earlier.nextElementSibling as HTMLElement;
+        const anchor = this.visibleAnchor() || this.earlier.nextElementSibling as HTMLElement;
         const top = anchor?.getBoundingClientRect?.().top;
-        this.start = Math.max(0, this.start - this.batch); this.revealed = undefined;
+        const start = Math.max(0, this.start - this.batch);
+        const limit = Math.min(this.limit, start + this.batch * 5);
+        // Ignore a stale intersection rather than recycling a row still in view.
+        if (anchor && this.items.slice(limit, this.limit).some((item) => this.rows.get(this.key(item))?.element === anchor)) return;
+        this.start = start; this.limit = limit; this.revealed = undefined;
         this.render();
         // Account for native scroll anchoring too: only compensate the remaining visual displacement.
         if (top !== undefined && anchor?.isConnected) this.scrollRoot.scrollTop += anchor.getBoundingClientRect().top - top;
@@ -103,9 +107,27 @@ export class IncrementalList<T> {
 
     private readonly loadMore = () => {
         if (!this.active || this.limit >= this.items.length) return;
-        this.limit = Math.min(this.items.length, this.limit + this.batch);
+        const anchor = this.visibleAnchor();
+        const top = anchor?.getBoundingClientRect?.().top;
+        const limit = Math.min(this.items.length, this.limit + this.batch);
+        const start = Math.max(this.start, limit - this.batch * 5);
+        if (anchor && this.items.slice(this.start, start).some((item) => this.rows.get(this.key(item))?.element === anchor)) return;
+        this.start = start; this.limit = limit;
+        this.revealed = undefined;
         this.render();
+        if (top !== undefined && anchor?.isConnected) this.scrollRoot.scrollTop += anchor.getBoundingClientRect().top - top;
     };
+
+    private visibleAnchor() {
+        const viewport = this.scrollRoot.getBoundingClientRect?.();
+        if (!viewport) return undefined;
+        for (let i = this.start; i < Math.min(this.limit, this.items.length); i++) {
+            const row = this.rows.get(this.key(this.items[i]))?.element;
+            const rect = row?.getBoundingClientRect?.();
+            if (rect && rect.bottom > viewport.top && rect.top < viewport.bottom) return row;
+        }
+        return undefined;
+    }
 
     private render() {
         const visible = this.items.slice(this.start, this.limit);
@@ -491,6 +513,10 @@ export class FootnoteSidebar {
     }
 
     selectNew(blockId: string, focus = true) {this.selected = blockId; this.focusNew = focus;}
+
+    retainDocuments(roots: Set<string>) {
+        for (const rootId of this.selectedKeys.keys()) if (!roots.has(rootId)) this.selectedKeys.delete(rootId);
+    }
 
     render(snapshot: DocumentSnapshot, title: string) {
         const documentChanged = this.rootId !== snapshot.rootId;

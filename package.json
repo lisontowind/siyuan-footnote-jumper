@@ -1,11 +1,13 @@
 {
   "name": "siyuan-footnote-jumper",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "description": "A SiYuan plugin for footnote editing, reference navigation, normalization and slash insertion.",
   "main": "index.js",
   "scripts": {
     "dev": "webpack --config webpack.config.js --mode development",
     "build": "webpack --config webpack.config.js --mode production",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test && npm run build",
     "test": "node --test tests",
     "test:browser": "node scripts/verify-browser.cjs",
     "test:kernel": "node scripts/verify-kernel.cjs"
@@ -23,6 +25,7 @@
     "esbuild-loader": "^4.4.3",
     "linkedom": "^0.18.13",
     "mini-css-extract-plugin": "^2.10.2",
+    "playwright": "1.64.1",
     "sass": "^1.100.0",
     "sass-loader": "^16.0.5",
     "siyuan": "1.2.2-alpha.0",

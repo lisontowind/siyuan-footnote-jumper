@@ -2017,3 +2017,69 @@ test('automatic upward loading compensates visual displacement of existing rows'
     assert.equal(list.scrollTop, 2410);
     assert.equal(panel.querySelector('[data-note-key="d466"]').getAttribute('aria-pressed'), 'true');
 });
+
+test('scrolling the full list in both directions keeps a bounded window and the selected editor', () => {
+    const h = host(); h.addEditor('doc', block('body', '正文')); h.manager.register(); const panel = h.mount();
+    const sidebar = h.manager.sidebar;
+    sidebar.render(largeSidebarSnapshot(h), '大文档');
+    const editor = sidebar.protyle;
+    const rows = () => Array.from(panel.querySelectorAll('[data-note-key]'));
+    for (let i = 0; i < 30; i++) {
+        scrollListEdge(h, panel, '脚注');
+        assert.ok(rows().length <= 201, 'Only five batches plus the selected row may remain mounted');
+    }
+    assert.ok(panel.querySelector('[data-note-key="d999"]'));
+    assert.equal(panel.querySelector('[data-note-key="d0"]').getAttribute('aria-pressed'), 'true');
+    sidebar.render(largeSidebarSnapshot(h), '大文档');
+    assert.ok(rows().length <= 201);
+    for (let i = 0; i < 30; i++) {
+        scrollListEdge(h, panel, '脚注', 'start');
+        assert.ok(rows().length <= 201);
+    }
+    assert.equal(rows()[0].dataset.noteKey, 'd0');
+    assert.equal(panel.querySelector('[data-list-kind="脚注"][data-list-edge="start"]').hidden, true);
+    assert.equal(sidebar.protyle, editor);
+    assert.equal(h.transactions.length, 0);
+});
+
+test('recycling earlier rows preserves the visible anchor and ignores stale edge notifications', () => {
+    const h = host(); h.addEditor('doc', block('body', '正文')); h.manager.register(); const panel = h.mount();
+    h.manager.sidebar.render(largeSidebarSnapshot(h), '大文档');
+    for (let i = 0; i < 4; i++) scrollListEdge(h, panel, '脚注');
+    const list = panel.querySelector('.siyuan-footnote-sidebar__list'); list.scrollTop = 7000;
+    list.getBoundingClientRect = () => ({top: 0, bottom: 500});
+    const anchor = panel.querySelector('[data-note-key="d160"]');
+    anchor.getBoundingClientRect = () => ({top: panel.querySelector('[data-note-key="d1"]') ? 0 : -1000, bottom: 30});
+    scrollListEdge(h, panel, '脚注');
+    assert.equal(panel.querySelector('[data-note-key="d160"]'), anchor);
+    assert.equal(list.scrollTop, 6000);
+    assert.equal(panel.querySelector('[data-note-key="d1"]'), null);
+    assert.ok(panel.querySelector('[data-note-key="d239"]'));
+    const first = panel.querySelector('[data-note-key="d40"]');
+    first.getBoundingClientRect = () => ({top: 0, bottom: 30});
+    scrollListEdge(h, panel, '脚注');
+    assert.equal(panel.querySelector('[data-note-key="d40"]'), first);
+    assert.equal(panel.querySelector('[data-note-key="d279"]'), null);
+});
+
+test('closing one document releases its saved labels and selection while retaining other open copies', () => {
+    const h = host();
+    const old = h.addEditor('old', block('old-note', '[^1]: old'));
+    const keep = h.addEditor('keep', block('keep-note', '[^1]: keep'));
+    h.manager.register(); h.mount();
+    const labels = root => new Map([['note', root]]);
+    h.manager.previousLabels.set('old', labels('old'));
+    h.manager.previousLabels.set('keep', labels('keep'));
+    h.manager.sidebar.selectedKeys.set('old', 'old-note');
+    h.manager.sidebar.selectedKeys.set('keep', 'keep-note');
+    old.protyle.wysiwyg.element.remove();
+    h.emit('destroy-protyle', {protyle: old.protyle});
+    assert.equal(h.manager.previousLabels.has('old'), false);
+    assert.equal(h.manager.sidebar.selectedKeys.has('old'), false);
+    assert.equal(h.manager.previousLabels.get('keep').get('note'), 'keep');
+    assert.equal(h.manager.sidebar.selectedKeys.get('keep'), 'keep-note');
+    const second = h.addEditor('keep', block('another', '正文'));
+    h.emit('destroy-protyle', {protyle: second.protyle});
+    assert.equal(h.manager.previousLabels.has('keep'), true);
+    assert.equal(keep.protyle.wysiwyg.element.isConnected, true);
+});
