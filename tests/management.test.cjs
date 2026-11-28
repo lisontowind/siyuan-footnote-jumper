@@ -25,8 +25,9 @@ const ref = (id, label, subtype = "s") => `<span data-type="block-ref" data-subt
 function host() {
     const {document, window} = parseHTML("<html><body></body></html>");
     const globals = {document, HTMLElement: window.HTMLElement, Node: window.Node};
-    const definitions = compile("definitions.ts", {});
-    const model = compile("document.ts", {"./definitions": definitions, "./inline": compile("inline.ts", {})}, globals);
+    const inline = compile("inline.ts", {});
+    const definitions = compile("definitions.ts", {"./inline": inline});
+    const model = compile("document.ts", {"./definitions": definitions, "./inline": inline}, globals);
     const editors = [], nativeEditors = [], messages = [], confirmations = [], transactions = [], requests = [], timers = new Map();
     let active, dom = "", timerId = 0, pendingRead, nextId = 0, readonly = false, selection;
     const bus = new Map();
@@ -644,6 +645,7 @@ test("invalid local insertion data is rejected before modifying the editing copy
 const orderedList = (id, entries, start = 1) => `<div data-node-id="${id}" data-type="NodeList" data-subtype="o" class="list">`
     + entries.map(([blockId, content, saved], i) => `<div data-node-id="li-${blockId}" data-type="NodeListItem" data-subtype="o" data-marker="${start + i}." class="li"><div class="protyle-action">${start + i}.</div>`
         + block(blockId, content, "NodeParagraph", saved ? `custom-footnote-label="${saved}"` : "") + `</div>`).join("") + `</div>`;
+const footnoteHeading = () => block("footnote-heading", "脚注", "NodeHeading", 'data-subtype="h2"');
 
 function replay(h, html, operations) {
     const root = h.document.createElement("div"); root.innerHTML = html;
@@ -684,8 +686,29 @@ test("only the final ordered list is indexed; explicit definitions take priority
     const explicit = h.snapshot(block("body", "[^1]") + block("literal", "[^1]: 显式定义") + list);
     assert.equal(explicit.definitionFormat, "literal");
     assert.deepEqual(Array.from(explicit.notes, n => n.blockId), ["literal"]);
-    const separate = h.snapshot(orderedList("body-list", [["ordinary", "普通清单"]]) + list);
+    const separate = h.snapshot(orderedList("body-list", [["ordinary", "普通清单"]]) + footnoteHeading() + list);
     assert.equal(separate.notes.length, 2);
+});
+
+test("ordinary terminal lists stay out of the footnote index and are never used for insertion", () => {
+    const h = host();
+    const list = orderedList("tasks", [["task", "普通待办 <code>[^1]</code>"]]);
+    const html = block("body", `/jz ${ref("task", "[1]")}`) + list;
+    assert.equal(h.snapshot(html).notes.length, 0);
+    assert.equal(h.model.prepareNormalization(h.snapshot(html), {format: "text", renumber: true, definitionFormat: "literal"}).forward.length, 0);
+    let id = 0;
+    const tx = h.model.prepareInsertion(h.snapshot(html), "body", 0, 3, "/jz", () => `new-${++id}`,
+        {preferences: h.model.DEFAULT_PREFERENCES, content: "新脚注"});
+    assert.equal(tx.label, "1");
+    assert.equal(tx.forward.some(op => op.id === "tasks" || op.id === "task" || op.parentID === "tasks"), false);
+    const next = replay(h, h.snapshot(html).signature, tx.forward);
+    assert.match(next, /data-node-id="tasks"/);
+    assert.deepEqual(Array.from(h.snapshot(next).notes, note => note.blockId), [tx.definitionId]);
+    assert.equal(replay(h, next, tx.undo), h.snapshot(html).signature);
+    const ordinary = block("body", "正文 <code>[^1]</code>") + list;
+    assert.equal(h.snapshot(ordinary).notes.length, 0);
+    assert.equal(h.snapshot(block("body", "[^2]") + list).notes[0].missing, true);
+    assert.equal(h.snapshot(block("body", ref("li-task", "[^8]")) + list).notes[0].blockId, "task");
 });
 
 test("literal definitions convert to a terminal list with rich content, stable targets and exact undo", () => {
@@ -735,7 +758,7 @@ test("refreshing legacy mixed references migrates list definitions to fixed labe
 
 test("list-mode insertion appends a list item and local rollback restores both editor copies", () => {
     const h = host();
-    const html = block("body", "/jz") + orderedList("tail", [["a", "A"]], 3);
+    const html = block("body", "/jz") + footnoteHeading() + orderedList("tail", [["a", "A"]], 3);
     let id = 0;
     const tx = h.model.prepareInsertion(h.snapshot(html), "body", 0, 3, "/jz", () => `new-${++id}`);
     assert.equal(tx.label, "4");
@@ -867,7 +890,7 @@ test("literal renames ignore saved list labels, including old normalized documen
 
 test("unsaved list metadata and parent changes block writes without truncating partial lists", () => {
     const h = host();
-    const html = block("body", "/jz") + orderedList("tail", [["a", "A"], ["b", "B"]]);
+    const html = block("body", "/jz") + orderedList("tail", [["a", "A", "1"], ["b", "B", "2"]]);
     const editor = h.addEditor("doc", html);
     for (const changed of [
         html.replace('data-marker="1."', 'data-marker="5."'),
@@ -927,7 +950,7 @@ test("conversion and undo restore targets before writing native refs, including 
 test("empty native targets are recovered by unambiguous footnote labels without treating plain brackets as refs", () => {
     const h = host();
     const html = block("body", `${ref("", "[1]", "")} ${ref("", "[^2]", "")} [1] ${ref("unrelated", "[1]")}`)
-        + orderedList("tail", [["a", "A"], ["b", "B"]]);
+        + footnoteHeading() + orderedList("tail", [["a", "A"], ["b", "B"]]);
     const snapshot = h.snapshot(html);
     assert.equal(snapshot.references.length, 2);
     assert.equal(snapshot.notes.every(note => !note.missing), true);
@@ -938,7 +961,7 @@ test("empty native targets are recovered by unambiguous footnote labels without 
 
 test("structural undo discards stale sidebar content before reading restored literal definitions", async () => {
     const h = host(); h.manager.register(); h.mount();
-    const listed = block("body", ref("a", "[1]")) + orderedList("tail", [["a", "A"]]);
+    const listed = block("body", ref("a", "[1]")) + orderedList("tail", [["a", "A", "1"]]);
     const editor = h.addEditor("doc", listed); h.setDOM(listed); await h.manager.refresh();
     const embedded = h.nativeEditors.at(-1);
     embedded.protyle.wysiwyg.element.innerHTML = block("a", "A");
@@ -1014,7 +1037,7 @@ test("numeric native anchors identify footnote paragraphs and ordered-list items
 test("numeric native footnotes participate in text, block and keep normalization with reversible targets", () => {
     const h = host();
     const html = block("body", `${ref("li-b", "[2]", "d")} ${ref("a", "[1]")} ${ref("li-a", "[1]")}`)
-        + orderedList("tail", [["a", "<b>A</b>"], ["b", "B"]]);
+        + footnoteHeading() + orderedList("tail", [["a", "<b>A</b>"], ["b", "B"]]);
     for (const format of ["text", "block", "keep"]) for (const definitionFormat of ["list", "literal"]) {
         const tx = h.model.prepareNormalization(h.snapshot(html), {format, renumber: true, definitionFormat});
         const next = replay(h, h.snapshot(html).signature, tx.forward);
@@ -1037,7 +1060,7 @@ test("numeric anchors to ordinary blocks, body lists or unknown targets do not b
     const h = host();
     const html = block("body", `${ref("li-ordinary", "[1]")} ${ref("ordinary", "[1]")} ${ref("external", "[1]")} ${ref("missing", "[1]")}`)
         + orderedList("body-list", [["ordinary", "普通清单"]])
-        + block("after", "正文") + orderedList("tail", [["a", "A"]]);
+        + block("after", "正文") + footnoteHeading() + orderedList("tail", [["a", "A"]]);
     const s = h.snapshot(html);
     assert.equal(s.references.length, 0);
     assert.equal(s.notes.length, 1);
@@ -1126,6 +1149,28 @@ test("native superscript and inline styles survive block-text-block conversions 
     assert.equal(r.native.textContent, "[10]");
 });
 
+test("native caret padding is ignored for numbering and removed from writes without shifting the slash range", () => {
+    const h = host();
+    const joiner = "\u2060", zero = "\u200b";
+    const label = "[1]", suffix = `${zero}${zero} 后 /jz`;
+    const native = `<span data-type="block-ref sup" data-id="note" data-subtype="s">${joiner}${label}</span>`;
+    const html = block("body", `前${zero}${native}${suffix}`) + block("note", "[^1]: 说明");
+    const snapshot = h.snapshot(html);
+    const preferences = {...h.model.DEFAULT_PREFERENCES, blockLabel: "brackets", definitionFormat: "literal"};
+    assert.equal(snapshot.staleReferenceCount, 0);
+    assert.deepEqual(Array.from(h.model.auditFootnoteFormat(snapshot, preferences)), []);
+    assert.equal(h.snapshot(html.replace(label, "[2]")).staleReferenceCount, 1);
+    const start = `前${zero}${joiner}${label}${suffix}`.indexOf("/jz");
+    const tx = h.model.prepareInsertion(snapshot, "body", start, start + 3, "/jz", () => "new", {existingId: "note", preferences});
+    const editor = h.document.createElement("div");
+    editor.innerHTML = tx.undo[0].data;
+    assert.equal(editor.querySelector("span").nextSibling.data, `${zero} 后 /jz`);
+    assert.equal(editor.querySelector("span").previousSibling.data, `前${zero}`);
+    editor.innerHTML = tx.forward[0].data;
+    assert.equal(editor.querySelectorAll('[data-type~="block-ref"]').length, 2);
+    assert.equal(editor.querySelector("span").nextSibling.data, `${zero} 后 `);
+});
+
 test("sidebar offers block and text formats with dependent fields and independent superscript controls", () => {
     const h = host(); h.manager.register();
     const panel = h.mount(), values = [];
@@ -1139,7 +1184,7 @@ test("sidebar offers block and text formats with dependent fields and independen
     panel.querySelector('[data-definition-format] option[value="list"]').selected = true;
     for (const format of ["block", "text", "block"]) {
         panel.querySelector(`select option[value="${format}"]`).selected = true;
-        panel.querySelector('select').dispatchEvent(new h.document.defaultView.Event("change"));
+        panel.querySelector('[data-reference-format-field] select').dispatchEvent(new h.document.defaultView.Event("change"));
         assert.equal(panel.querySelector('[data-block-label]').disabled, format === "text");
         assert.equal(panel.querySelector('[data-definition-format] option[value="list"]').disabled, format === "text");
         assert.equal(panel.querySelector('[data-definition-format-field]').hidden, format === "text");
@@ -1345,7 +1390,7 @@ test('new footnote content stays plain text across literal, initial list and app
     const h = host(), content = '<img src=x onerror=alert(1)> & 说明\n第二行';
     for (const mode of ['literal', 'initial-list', 'append-list']) {
         const tail = mode === 'literal' ? block('old', '[^4]: 已有说明') : mode === 'append-list'
-            ? '<div data-node-id="list" data-type="NodeList" data-subtype="o"><div data-node-id="item" data-type="NodeListItem" data-marker="1.">' + block('old', '已有说明') + '</div></div>' : '';
+            ? orderedList('list', [['old', '已有说明', '1']]) : '';
         const html = block('body', '正文 /jz 后') + tail;
         let id = 0;
         const tx = h.model.prepareInsertion(h.snapshot(html), 'body', 3, 6, '/jz', () => `new-${++id}`, {preferences: h.model.DEFAULT_PREFERENCES, content});
@@ -1589,9 +1634,9 @@ test("sidebar persists preferences and always exposes header refresh independent
         panel.querySelector(`${selector} option[value="${value}"]`).selected = true;
         panel.querySelector(selector).dispatchEvent(new h.document.defaultView.Event("change"));
     };
-    assert.equal(panel.querySelector('select'), panel.querySelector('[data-reference-format-field] select'));
+    const format = '[data-reference-format-field] select';
     assert.equal(panel.querySelector('.siyuan-footnote-sidebar__display').hidden, true);
-    select('select', 'text');
+    select(format, 'text');
     assert.equal(panel.querySelector('.siyuan-footnote-sidebar__display').hidden, false);
     assert.equal(panel.querySelector('[data-action="refresh"]').hidden, false);
     assert.ok(panel.querySelector('.block__icons [data-action="refresh"]'));
@@ -1599,8 +1644,8 @@ test("sidebar persists preferences and always exposes header refresh independent
     panel.querySelector('[data-live-refresh]').checked = false;
     panel.querySelector('[data-live-refresh]').dispatchEvent(new h.document.defaultView.Event("change"));
     assert.equal(panel.querySelector('[data-action="refresh"]').hidden, false);
-    select('select', 'block'); select('[data-block-label]', 'brackets'); select('[data-definition-format]', 'literal');
-    select('select', 'text'); select('select', 'block');
+    select(format, 'block'); select('[data-block-label]', 'brackets'); select('[data-definition-format]', 'literal');
+    select(format, 'text'); select(format, 'block');
     assert.equal(panel.querySelector('[data-block-label]').value, 'brackets');
     assert.equal(panel.querySelector('[data-definition-format]').value, 'literal');
     const replacement = h.mount();
@@ -1659,7 +1704,7 @@ test("picker creates text references from preferences and includes queued defini
     const h = host(), html = block('body', '正文 /jz 后');
     const editor = h.addEditor('doc', html); h.setDOM(html); h.manager.register(); const panel = h.mount();
     panel.querySelector('select option[value="text"]').selected = true;
-    panel.querySelector('select').dispatchEvent(new h.document.defaultView.Event('change'));
+    panel.querySelector('[data-reference-format-field] select').dispatchEvent(new h.document.defaultView.Event('change'));
     editor.protyle.wysiwyg.element.insertAdjacentHTML('beforeend', block('queued-note', '[^1]: 队列中的脚注'));
     await h.manager.insert(editor, slashContext(h, editor));
     confirmNewFootnote(h); await settle();
@@ -1865,6 +1910,69 @@ function locateNumber(h, panel, value) {
     const input = panel.querySelector('[data-locate-number]'); input.value = value;
     panel.querySelector('.siyuan-footnote-sidebar__quick-locate').dispatchEvent(new h.document.defaultView.Event('submit', {cancelable: true}));
 }
+
+test("sidebar search covers unloaded full content and combines with status", () => {
+    const h = host(); h.addEditor("doc", block("body", "正文")); h.manager.register();
+    const panel = h.mount(), sidebar = h.manager.sidebar;
+    const snapshot = largeSidebarSnapshot(h, 100);
+    snapshot.notes[89].content = "长".repeat(160) + " Search Needle";
+    snapshot.notes[89].duplicate = true;
+    sidebar.render(snapshot, "长文档");
+    const editor = sidebar.protyle;
+    const search = panel.querySelector("[data-note-search]");
+    const status = panel.querySelector("[data-note-filter]");
+    search.value = "needle SEARCH";
+    search.dispatchEvent(new h.document.defaultView.Event("input"));
+    assert.deepEqual(Array.from(panel.querySelectorAll("[data-note-key]"), row => row.dataset.noteKey), ["d89"]);
+    assert.equal(sidebar.protyle, editor);
+    assert.match(panel.querySelector("[data-filter-status]").textContent, /匹配 1 条/);
+    status.querySelector('option[value="missing"]').selected = true;
+    status.dispatchEvent(new h.document.defaultView.Event("change"));
+    assert.match(panel.querySelector(".siyuan-footnote-sidebar__list").textContent, /没有匹配/);
+    locateNumber(h, panel, "90");
+    assert.equal(search.value, "");
+    assert.equal(status.value, "all");
+    assert.equal(panel.querySelector('[data-note-key="d89"]').getAttribute("aria-pressed"), "true");
+});
+
+test("missing definition keeps its original label, repairs only its own block refs and preserves the list", () => {
+    const h = host();
+    const list = footnoteHeading() + orderedList("tail", [["a", "第一条", "1"], ["b", "第二条", "2"]]);
+    const first = block("body", `[^Note-A] ${ref("", "[^Note-A]", "")} ${ref("", "[^Other]", "")} ${ref("a", "[1]")}`);
+    const before = h.snapshot(first + list);
+    assert.deepEqual(Array.from(before.notes.filter(n => n.missing), n => [n.label, n.references.length]), [["Note-A", 2], ["Other", 1]]);
+    const repaired = h.model.prepareMissingDefinition(before, "Note-A", () => "new");
+    assert.deepEqual(Array.from(repaired.forward, op => [op.action, op.id]), [["insert", "new"], ["update", "body"]]);
+    const next = replay(h, before.signature, repaired.forward);
+    assert.ok(next.endsWith(list.slice(list.indexOf('<div data-node-id="tail"'))));
+    const after = h.snapshot(next);
+    assert.deepEqual(Array.from(after.notes, n => [n.label, n.blockId || null]), [["Note-A", "new"], ["Other", null], ["1", "a"], ["2", "b"]]);
+    assert.equal(after.notes[0].references.length, 2);
+    assert.equal(replay(h, next, repaired.undo), before.signature);
+});
+
+test("repair rechecks the current document and read-only state before writing", async () => {
+    const h = host(), html = block("body", "正文 [^A]");
+    const editor = h.addEditor("doc", html);
+    const original = editor.protyle.wysiwyg.element.innerHTML;
+    h.setDOM(html); h.manager.register(); const panel = h.mount();
+    await h.manager.refresh();
+    const repair = panel.querySelector('[data-action="repair-missing"]');
+    assert.equal(repair.parentElement.hidden, false);
+    h.hostWindow.siyuan.config.readonly = true; await h.manager.refresh();
+    assert.equal(repair.disabled, true);
+    await h.manager.repairMissing("doc", "A");
+    assert.equal(h.transactions.length, 0);
+    h.hostWindow.siyuan.config.readonly = false;
+    const finish = h.deferRead();
+    const pending = h.manager.repairMissing("doc", "A");
+    await settle();
+    h.addEditor("other", block("other", "另一篇文档"));
+    finish(html);
+    await pending;
+    assert.equal(h.transactions.length, 0);
+    assert.equal(editor.protyle.wysiwyg.element.innerHTML, original);
+});
 
 test('number locator reveals an unloaded note without expanding all preceding batches', () => {
     const h = host(); h.addEditor('doc', block('body', '正文')); h.manager.register(); const panel = h.mount();

@@ -87,15 +87,16 @@ function canonical(dom) {
         const submit = (forward, undo) => api("transactions", {reqId: Date.now(), session: "footnote-regression",
             app: "footnote-regression", transactions: [{doOperations: forward, undoOperations: undo}]});
         const read = async id => (await api("block/getBlockDOM", {id})).dom;
-        const cycle = async (id, options, prepare) => {
+        const cycle = async (id, options, prepare, initiallyMissing = false) => {
             const before = await read(id), snapshot = model.buildDocumentSnapshot(id, before);
             const tx = prepare ? prepare(snapshot) : model.prepareNormalization(snapshot, options, nodeID);
             assert.ok(tx.forward.length);
             await submit(tx.forward, tx.undo);
             const after = await read(id);
-            const assertTargets = async dom => {
+            const assertTargets = async (dom, allowMissing = false) => {
                 const root = document.createElement("div"); root.innerHTML = dom;
                 for (const anchor of root.querySelectorAll('[data-type~="block-ref"]')) {
+                    if (allowMissing && !anchor.dataset.id) continue;
                     assert.ok(anchor.dataset.id, "kernel must retain each native anchor target");
                     assert.ok((await api("block/getBlockDOM", {id: anchor.dataset.id})).dom, "native anchor resolves");
                 }
@@ -106,7 +107,7 @@ function canonical(dom) {
             assert.ok(!undone.failed && undone.doOperations.length, JSON.stringify(undone));
             const restored = await read(id);
             assert.deepEqual(canonical(restored), canonical(before), "native undo restores original content, block IDs and hierarchy");
-            await assertTargets(restored);
+            await assertTargets(restored, initiallyMissing);
             const redone = await api("transactions/redo", {rootID: id, app: "footnote-regression", session: "footnote-regression"});
             assert.ok(!redone.failed && redone.doOperations.length);
             const replayed = await read(id);
@@ -162,6 +163,67 @@ function canonical(dom) {
             console.log(`Kernel conversion/undo/redo passed: ${layout}`);
         }
         console.log("Kernel insertion/undo/redo passed: literal and list");
+        for (const legacy of [false, true]) {
+            const id = await api("filetree/createDocWithMd", {notebook, path: legacy ? "/legacy-footnote-list" : "/ordinary-list",
+                markdown: `正文 /jz\n\n${legacy ? "## Footnotes\n\n" : ""}1. 第一项\n2. 第二项`});
+            const before = model.buildDocumentSnapshot(id, await read(id));
+            const list = before.topLevel.find(block => block.dataset.type === "NodeList");
+            const listId = list.dataset.nodeId, body = before.blocks[0].dataset.nodeId;
+            assert.equal(before.notes.length, legacy ? 2 : 0);
+            if (!legacy) {
+                assert.equal(model.prepareNormalization(before, {format: "text", renumber: true, definitionFormat: "literal"}, nodeID)
+                    .forward.length, 0, "ordinary list alone has no normalization operations");
+            }
+            const converted = await cycle(id, undefined, snapshot => {
+                const tx = model.prepareInsertion(snapshot, body, 3, 6, "/jz", nodeID,
+                    {preferences: model.DEFAULT_PREFERENCES, content: "新脚注"});
+                assert.equal(tx.label, legacy ? "3" : "1");
+                assert.equal(tx.forward.some(op => op.parentID === listId), legacy);
+                return tx;
+            });
+            const after = model.buildDocumentSnapshot(id, converted);
+            assert.equal(after.notes.length, legacy ? 3 : 1);
+            if (!legacy) {
+                const preserved = after.topLevel.find(block => block.dataset.nodeId === listId);
+                assert.deepEqual(canonical(preserved.outerHTML), canonical(list.outerHTML));
+                assert.notEqual(after.notes[0].listId, listId);
+            }
+            console.log(`Kernel list recognition and insertion/undo/redo passed: ${legacy ? "legacy heading" : "ordinary list"}`);
+        }
+        for (const [label, withList] of [["Text-A", false], ["3", true], ["7", true], ["Note-A", true]]) {
+            const id = await api("filetree/createDocWithMd", {notebook, path: `/repair-${label}`,
+                markdown: withList ? "正文\n\n## 脚注\n\n1. 第一项\n2. 第二项" : "正文"});
+            const original = model.buildDocumentSnapshot(id, await read(id));
+            const body = original.blocks[0].dataset.nodeId;
+            const broken = label === "Text-A";
+            await submit([{action: "update", id: body, data: paragraph(body, `正文 [^${label}]${broken ? " " + ref("", `[^${label}]`) : ""}`)}]);
+            const before = model.buildDocumentSnapshot(id, await read(id));
+            assert.equal(before.notes.find(note => note.label === label).missing, true);
+            let definitionId;
+            const after = await cycle(id, undefined, snapshot => {
+                const tx = model.prepareMissingDefinition(snapshot, label, nodeID);
+                definitionId = tx.definitionId;
+                if (!broken) assert.ok(tx.forward.every(op => op.action === "insert"), "text repair leaves existing blocks alone");
+                return tx;
+            }, broken);
+            const repaired = model.buildDocumentSnapshot(id, after);
+            const note = repaired.notes.find(note => note.label === label);
+            assert.equal(note.blockId, definitionId);
+            assert.equal(note.references.length, broken ? 2 : 1);
+            assert.equal(repaired.notes.length, withList ? 3 : 1);
+            if (withList && label !== "3") {
+                const definitions = load("definitions");
+                let index;
+                for (let attempt = 0; attempt < 20; attempt++) {
+                    index = await definitions.readDocumentDefinitions(id, stmt => api("query/sql", {stmt}),
+                        async () => definitions.readOrderedDefinitions(repaired.container, id));
+                    if (index.has(label)) break;
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                }
+                assert.deepEqual(Array.from(index.keys()).sort(), ["1", "2", label]);
+            }
+            console.log(`Kernel missing definition repair and undo/redo passed: ${label}`);
+        }
         for (const format of ["block", "text"]) {
             const id = await api("filetree/createDocWithMd", {notebook, path: `/picker-${format}`, markdown: "正文 /jz"});
             const snapshot = model.buildDocumentSnapshot(id, await read(id)), body = snapshot.blocks[0].dataset.nodeId;
@@ -205,7 +267,10 @@ function canonical(dom) {
             assert.equal(markers[0].style.color, "red");
             assert.equal(markers[1].matches('[data-type~="em"]'), true);
             assert.equal(snapshot.references.filter(r => r.kind === "block").length, format === "block" ? 2 : format === "keep" ? 1 : 0);
-            for (const marker of markers) assert.equal(marker.textContent,
+            assert.equal(snapshot.staleReferenceCount, 0, "native caret padding does not make the number stale");
+            if (format !== "keep") assert.deepEqual(Array.from(model.auditFootnoteFormat(snapshot, {...options,
+                definitionFormat: snapshot.definitionFormat})), [], "format audit agrees with persisted markers");
+            for (const marker of markers) assert.equal(marker.textContent.replace(/^\u2060(?=\[)/, ""),
                 marker.matches('[data-type~="block-ref"]') && blockLabel === "brackets" ? "[1]" : "[^1]");
             await cycle(id, {format: format === "text" ? "block" : "text", renumber: false,
                 definitionFormat: format === "text" ? "list" : "literal"});

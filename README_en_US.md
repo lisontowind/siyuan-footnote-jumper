@@ -8,7 +8,7 @@ The plugin interface currently uses Chinese. The illustrations use English annot
 
 ## Quick start
 
-![Insert dialog: search for an existing footnote, or enter content and create a new one](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/01-insert.png)
+![Insert dialog: search for an existing footnote, or enter content and create a new one](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/01-insert.png)
 
 1. Enable the plugin and open the document where you want to add footnotes.
 2. Type `/` in a body paragraph or heading, search for “脚注”, “footnote”, or “jz”, and choose **Insert footnote (插入脚注)**.
@@ -57,9 +57,9 @@ The first explanation [^1], and the second explanation [^2].
 2. Content of the second footnote.
 ```
 
-Only a top-level ordered list at the end of the document is recognized as a footnote section. Trailing empty paragraphs are allowed. If other body content follows the list, it is no longer a final footnote list. Other lists in the body are not treated as footnotes. The list may start at any positive integer; matching uses its actual displayed numbers.
+A footnote list must be a top-level ordered list at the end of the document. Trailing empty paragraphs are allowed. The plugin recognizes lists it created or normalized and lists directly below a Footnotes or 脚注 heading. Older lists without a heading still work when there are matching `[^number]` text references or `[^number]` block references targeting the list. If your older list has none of these markers, add a Footnotes heading directly above it. The list can start at any positive integer. References use the displayed list numbers.
 
-**Use one definition format per document.** When explicit `[^number]: content` definitions exist, the plugin gives them priority. It reads the final ordered list only when there are no explicit definitions.
+**Choose one definition format per document when adding footnotes manually.** Explicit definitions take priority over the final ordered list. Explicit definitions created by the sidebar repair can coexist with that list.
 
 ## Inserting and editing footnotes
 
@@ -83,7 +83,7 @@ The sidebar has **Footnotes (脚注)** and **Settings (设置)** panels. Footnot
 
 The footnote list initially loads 40 items, and referring paragraphs initially load 30. Scrolling near the top or bottom automatically loads adjacent batches without a load button, retaining at most five batches plus the selected footnote. Recycling distant rows preserves the visible position. Counts and full-document format checks always cover the whole document. Refreshing reuses unchanged list items and preserves the scroll position and original block editor. Switching the main document updates the panel; editing in the sidebar does not change which document is being managed.
 
-![Footnotes panel: number lookup, footnote list and reference counts, original block editor, and referring paragraphs](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/02-sidebar.png)
+![Footnotes panel: number lookup, footnote list and reference counts, original block editor, and referring paragraphs](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/02-sidebar.png)
 
 The current document appears at the top. Use Footnotes to find, edit, and navigate; use Settings to save preferences, normalize formats, and check issues.
 
@@ -92,6 +92,8 @@ The top-right corner has an independent **Auto refresh (自动刷新)** toggle a
 Text-marker navigation and hover previews work independently of the panel toggle and can look up footnotes that have not yet loaded.
 
 - **Footnote list:** Numbers and reference counts appear in separate columns, with content summaries and statuses for **Missing definition (缺失定义)**, **Duplicate number (编号重复)**, and **Unreferenced (未引用)**. Click a footnote to select it for editing.
+- **Content search and status filter.** Search the full text of footnote blocks, including entries outside the visible list, and combine the search with a status filter.
+- **Create missing definition (补建定义).** Select a missing entry to create an empty definition with its original number, then fill it in from the sidebar. Missing references with that number share the new definition. If the number cannot be appended to the ordered list, the plugin adds an explicit definition before it. One undo reverses the repair.
 - **Original footnote block (脚注原块):** Shows **Auto save (自动保存)** or **Read-only (只读)** on the right. Selecting a footnote lets you edit its original content directly, with SiYuan rich text and automatic saving. For explicit definitions, keep the leading `[^number]:` prefix.
 - **Referring paragraphs (被引段落):** The heading shows how many body paragraphs refer to the footnote. Each entry shows a body summary, its parent heading, and the number of references within that paragraph. Click to navigate to the body.
 - **Locate original footnote block (定位脚注原块):** Jump to the footnote’s actual location in the document.
@@ -103,7 +105,7 @@ The panel shows guidance when no document is open or the document has no footnot
 
 ### Save preferences and check formats in Settings
 
-![Settings panel: reference style, definition format, block reference labels, sequential numbering, native superscript, normalization, and document checks](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/07-settings.png)
+![Settings panel: reference style, definition format, block reference labels, sequential numbering, native superscript, normalization, and document checks](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/07-settings.png)
 
 - **Reference style (引用写法):** Saved for future insertions. To convert existing content after changing the preference, click Normalize format and confirm.
 - **Format normalization (格式整理):** For static block references, choose **Definition format (定义格式)** and **Block reference label (块引编号)**, then optionally enable **Sequential numbering (连续编号)** and **Superscript references (引用使用上标)**. Text markers always use explicit definitions.
@@ -113,7 +115,7 @@ The panel shows guidance when no document is open or the document has no footnot
 
 ## Preview, jump, and return to the body
 
-![Text-marker reading flow: hover to preview, click to locate a footnote, and return to the original body reference](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/03-navigation.png)
+![Text-marker reading flow: hover to preview, click to locate a footnote, and return to the original body reference](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/03-navigation.png)
 
 With Footnote navigation styling enabled, body text markers appear as clickable superscripts. Hover to preview the footnote or click to locate its definition. Footnotes at the unloaded end of a long document can be previewed and reached without scrolling to the end first.
 
@@ -141,7 +143,7 @@ Static block reference mode uses SiYuan’s native interactions and hides text-m
 
 Conversion preserves inline formatting in references, including bold, italic, and color. Markers already using native superscript do not receive an additional layer of reduced size or raised positioning. Text markers still support navigation and previews; disabling Footnote navigation styling also preserves saved native superscripts.
 
-![Before and after normalization: numbering follows first body reference, repeated references share a number, and unreferenced definitions go last](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/04-normalize.png)
+![Before and after normalization: numbering follows first body reference, repeated references share a number, and unreferenced definitions go last](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/04-normalize.png)
 
 In the illustration, footnote B is referenced first, so `[^8]` becomes a `[^1]` block reference. Footnote A follows and becomes `[^2]`. The second reference to B still uses `[^1]`, and unreferenced definitions are placed last.
 
@@ -151,7 +153,7 @@ Normalization preserves rich footnote content such as bold text and links, as we
 
 After reordering footnotes, deleting list items, or changing the list’s starting number, Settings may report that the numbers have changed. Click **Refresh numbers (刷新序号)** and confirm to update body labels to the current footnote numbers while preserving reference targets and list order.
 
-![Before and after refreshing numbers: A moves from list item 1 to 2, and its body label updates while the target and list order stay the same](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/05-refresh.png)
+![Before and after refreshing numbers: A moves from list item 1 to 2, and its body label updates while the target and list order stay the same](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/05-refresh.png)
 
 In the illustration, A moves to the second list item. Its body block reference still targets A, but the displayed label needs to change from `[^1]` to `[^2]`. Refresh numbers updates that label without moving A back to the first item.
 
@@ -179,7 +181,7 @@ Duplicate numbers have a red double underline and a conflict hint on hover. Clic
 
 Full-document normalization automatically ends the editing selection inside a table and waits for SiYuan to save pending input before continuing. It uses the complete saved table content so unloaded rows are included. If saving fails, or an older SiYuan version cannot confirm completion, you are prompted to retry.
 
-![Normalization after table editing: finish editing, wait for native saving, read the complete document, check and confirm; stop and retry if saving fails](https://raw.githubusercontent.com/lisontowind/siyuan-footnote-jumper/v0.2.11/assets/guide/en_US/06-save.png)
+![Normalization after table editing: finish editing, wait for native saving, read the complete document, check and confirm; stop and retry if saving fails](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/en_US/06-save.png)
 
 Slash insertion uses a local transaction. Unsaved unrelated blocks do not block its dialog or insertion. Full-document normalization normally does not require manually leaving a table. If saving has not finished, wait for the current edit to save and retry; finish Chinese input-method composition first. If you edit content or switch documents while confirming normalization or block reference conversion, the plugin must check again and ask for confirmation again.
 
@@ -197,11 +199,11 @@ Code, embedded-document content, ordinary block references, and references to ot
 
 ## Installation and updates
 
-Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.13**.
+Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.14**.
 
-This version fixes asynchronous initialization after unloading and improves long-list rendering, native reference refreshes and document cache cleanup. Footnote and insertion candidate lists retain at most five adjacent batches, with the selected footnote retained separately. Browser tests traversing all 1000 footnotes in both directions mount at most 201 rows while preserving the visible position and original block editor. Development checks now have a combined command and CI.
+This version adds footnote content search, status filters and repair for missing definitions using their original numbers. It also fixes ordinary ordered lists being treated as footnotes, false numbering warnings on native superscript references, and extra zero-width caret characters during undo in SiYuan 3.8.11.
 
-The illustrated guide includes seven English images covering insertion, the Footnotes panel, Settings, preview and navigation, normalization, number refresh, and table saving. Images use public GitHub URLs pinned to v0.2.11, where these illustrations were published. They are not bundled with the plugin and require an internet connection to view.
+The illustrated guide includes seven English images covering insertion, the Footnotes panel, Settings, preview and navigation, normalization, number refresh, and table saving. The images are served through jsDelivr and pinned to release `v0.2.11`. They are not bundled with the plugin and require an internet connection to view.
 
 ## Development and validation
 

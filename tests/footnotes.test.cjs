@@ -25,7 +25,8 @@ function loadSource(filename, imports, globals = {}) {
     return exports;
 }
 
-const definitions = loadSource("definitions.ts", {});
+const inline = loadSource("inline.ts", {});
+const definitions = loadSource("definitions.ts", {"./inline": inline});
 
 class Element {
     constructor(text = "", blockId) {
@@ -49,8 +50,9 @@ class Element {
     querySelectorAll() { return this.blocks; }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
     scrollIntoView() { this.scrolled = true; }
-    setAttribute() {}
-    removeAttribute() {}
+    setAttribute(name, value) { (this.attributes ||= new Map()).set(name, String(value)); }
+    getAttribute(name) { return this.attributes?.get(name) ?? null; }
+    removeAttribute(name) { this.attributes?.delete(name); }
     remove() { this.isConnected = false; }
     contains(target) {
         return target === this || [...(this.children || []), ...this.blocks].some((child) =>
@@ -94,7 +96,7 @@ function host(query = async () => []) {
         },
     };
     const editing = loadSource("editing.ts", {siyuan: api, "./document": {}}, {document, window});
-    const Plugin = loadSource("index.ts", {siyuan: api, "./definitions": definitions, "./inline": loadSource("inline.ts", {}), "./editing": editing,
+    const Plugin = loadSource("index.ts", {siyuan: api, "./definitions": definitions, "./inline": inline, "./editing": editing,
         "./document": {DEFAULT_PREFERENCES: {format: "text", definitionFormat: "literal", blockLabel: "caret", renumber: true, superscript: true}}, "./manager": {FootnoteManager: class {}}, "./index.scss": {}}, {
         window, document, Date: HostDate, Node: Element, HTMLElement: Element, NodeFilter: {SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
     }).default;

@@ -17,6 +17,11 @@ export function isSuperscript(element: HTMLElement): boolean {
     return false;
 }
 
+export function nativeReferenceText(ref: HTMLElement) {
+    // SiYuan prefixes native superscript block refs with a word joiner.
+    return ref.textContent.trim().replace(/^\u2060(?=\[\^?[^\]\s:]+\]$)/, "");
+}
+
 export function markerIsSuperscript(nodes: Text[], start: number, end: number): boolean {
     let offset = 0, found = false;
     for (const node of nodes) {

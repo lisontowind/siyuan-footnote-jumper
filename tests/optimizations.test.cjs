@@ -14,7 +14,8 @@ function compile(name, imports, globals = {}) {
     vm.runInNewContext(source, {exports, require: (id) => imports[id], console, ...globals}, {filename: name});
     return exports;
 }
-const definitions = compile("definitions.ts", {});
+const inline = compile("inline.ts", {});
+const definitions = compile("definitions.ts", {"./inline": inline});
 const block = (id, text, type = "NodeParagraph") =>
     `<div data-node-id="${id}" data-type="${type}"><div contenteditable="true">${text}</div></div>`;
 
@@ -59,9 +60,9 @@ function host() {
             return {code: 0, data: typeof sqlRows === "function" ? await sqlRows(args.stmt) : sqlRows};
         },
     };
-    const model = compile("document.ts", {"./definitions": definitions, "./inline": compile("inline.ts", {})}, {document});
+    const model = compile("document.ts", {"./definitions": definitions, "./inline": inline}, {document});
     const editing = compile("editing.ts", {siyuan: api, "./document": model}, {document, window: hostWindow});
-    const Plugin = compile("index.ts", {siyuan: api, "./definitions": definitions, "./inline": compile("inline.ts", {}), "./editing": editing,
+    const Plugin = compile("index.ts", {siyuan: api, "./definitions": definitions, "./inline": inline, "./editing": editing,
         "./document": model, "./manager": {FootnoteManager: class {}}, "./index.scss": {}}, {
         document, window: hostWindow, Date: HostDate, Node: window.Node, HTMLElement: window.HTMLElement,
         NodeFilter: {SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
@@ -432,7 +433,7 @@ test("numeric native anchors to unloaded footnote items receive the same styling
     const body = block("body", '<span data-type="block-ref" data-subtype="s" data-id="item">[1]</span> '
         + '<span data-type="block-ref" data-subtype="d" data-id="note">[1]</span> '
         + '<span data-type="block-ref" data-id="ordinary">[1]</span>');
-    h.setDOM(body + tailList()); h.setRows([]);
+    h.setDOM(body + block("heading", "Footnotes", "NodeHeading") + tailList()); h.setRows([]);
     const editor = h.addEditor("doc", body);
     await h.plugin.ensureDocumentDefinitions("doc");
     const definitions = h.plugin.collectDefinitions(editor);
@@ -459,6 +460,27 @@ test("unloaded terminal ordered lists supply previews and native conversion targ
     assert.match(updates[0].operation.data, /data-id="note"/);
     await h.plugin.jumpToDefinition("1", editor.firstElementChild);
     assert.equal(h.opens.at(-1), "note");
+});
+
+test("the document definition cache follows a heading added to and removed from an ordinary terminal list", async () => {
+    const h = host();
+    const body = block("body", "正文"), list = tailList();
+    const heading = block("heading", "Footnotes", "NodeHeading");
+    const ordinaryHeading = block("heading", "Tasks", "NodeHeading");
+    h.setRows([]);
+    const update = (heading) => {
+        h.setDOM(body + heading + list);
+        h.plugin.handleKernelMessage({detail: {cmd: "transactions", data: {rootID: "doc",
+            doOperations: [{action: "update", id: "heading", data: heading}]}}});
+        return h.plugin.ensureDocumentDefinitions("doc");
+    };
+    h.setDOM(body + ordinaryHeading + list);
+    await h.plugin.ensureDocumentDefinitions("doc");
+    assert.equal(h.plugin.documentDefinitions.get("doc").definitions.size, 0);
+    await update(heading);
+    assert.equal(h.plugin.documentDefinitions.get("doc").definitions.get("1").blockId, "note");
+    await update(ordinaryHeading);
+    assert.equal(h.plugin.documentDefinitions.get("doc").definitions.size, 0);
 });
 
 test("paged body lists cannot replace the cached terminal-list index", async () => {

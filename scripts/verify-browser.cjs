@@ -325,6 +325,29 @@ function setupHost(modules) {
         assert.match(await page.evaluate(() => h.kernel.innerHTML), /\[\^1\]: 第二个定义/);
         assert.match(await page.evaluate(() => h.kernel.innerHTML), /<b>保留加粗<\/b>/);
 
+        await page.evaluate(async () => {
+            const notes = Array.from({length: 65}, (_, i) => h.block(`filter-${i}`, `[^${i + 1}]: ${"长".repeat(150)} ${i === 64 ? "Needle" : "常规内容"}`));
+            const body = h.block("filter-body", "正文 [^Lost-A] [^Lost-A] [^2]");
+            await h.reset(body + notes.join(""));
+        });
+        const noteSearch = page.getByRole("searchbox", {name: "按内容搜索脚注"});
+        const noteFilter = page.getByRole("combobox", {name: "按脚注状态筛选"});
+        await noteFilter.selectOption("unused");
+        await noteSearch.fill("needle");
+        assert.equal(await page.locator("[data-note-key]").count(), 1);
+        assert.equal(await page.locator('[data-note-key="filter-64"]').isVisible(), true);
+        await noteSearch.fill("");
+        await noteFilter.selectOption("missing");
+        await page.locator('[data-note-key="missing-label:Lost-A"]').click();
+        await page.getByRole("button", {name: "补建定义"}).click();
+        await page.waitForFunction(() => h.transactions.length === 1);
+        await page.evaluate(() => h.manager.refresh());
+        assert.equal(await page.locator('[data-missing-panel]').isVisible(), false);
+        assert.equal(await page.locator("[data-selected-number]").textContent(), "[^Lost-A]");
+        assert.match(await page.evaluate(() => h.kernel.textContent), /\[\^Lost-A\]:/);
+        assert.deepEqual(await page.evaluate(() => h.transactions[0].forward.map(op => op.action)), ["insert", "insert"]);
+        await noteFilter.selectOption("all");
+
         // End real table focus/selection, flush pending native input, and use
         // the complete saved table instead of the partial visible row set.
         await page.evaluate(async () => {
@@ -414,11 +437,14 @@ function setupHost(modules) {
         // Number-only anchors may target the item itself, not its paragraph.
         await page.evaluate(async () => {
             const item = (id, number) => `<div data-node-id="li-${id}" data-type="NodeListItem" data-subtype="o" data-marker="${number}.">${h.block(id, id)}</div>`;
-            h.numericOriginal = h.block("body", '<span data-type="block-ref" data-subtype="s" data-id="li-b">[2]</span> '
-                + '<span data-type="block-ref" data-subtype="d" data-id="a">[1]</span>')
-                + `<div data-node-id="tail" data-type="NodeList" data-subtype="o">${item("a", 1)}${item("b", 2)}</div>`;
-            await h.reset(h.numericOriginal);
+            const body = h.block("body", '<span data-type="block-ref" data-subtype="s" data-id="li-b">[2]</span> '
+                + '<span data-type="block-ref" data-subtype="d" data-id="a">[1]</span>');
+            const list = `<div data-node-id="tail" data-type="NodeList" data-subtype="o">${item("a", 1)}${item("b", 2)}</div>`;
+            h.numericOriginal = body + h.block("footnote-heading", "脚注", "NodeHeading", 'data-subtype="h2"') + list;
+            await h.reset(body + list);
         });
+        assert.equal(await page.locator('[data-note-key]').count(), 0, "a bare list with ordinary numeric block refs is not a footnote list");
+        await page.evaluate(() => h.reset(h.numericOriginal));
         assert.match(await page.locator('[data-note-key="b"]').textContent(), /1 处引用/);
         assert.match(await page.locator('[data-block-id="body"]').textContent(), /1 次/);
         await page.evaluate(() => h.manager.normalize({format: "keep", renumber: true, definitionFormat: "literal"}));
@@ -532,12 +558,13 @@ function setupHost(modules) {
             h.command(3, 6); await h.manager.insert(h.main, h.mainElement.firstElementChild);
         });
         const pickerSearch = page.getByRole('combobox', {name: '搜索脚注'});
+        const pickerOptions = page.locator('[data-picker-notes]').getByRole('option');
         assert.equal(await pickerSearch.evaluate(el => el === document.activeElement), true);
         await pickerSearch.fill('NEEDLE keyword');
-        assert.equal(await page.getByRole('option').count(), 1);
-        assert.equal(await page.getByRole('option').getAttribute('data-definition-id'), 'b');
+        assert.equal(await pickerOptions.count(), 1);
+        assert.equal(await pickerOptions.getAttribute('data-definition-id'), 'b');
         await pickerSearch.fill('[12]');
-        assert.equal(await page.getByRole('option').getAttribute('data-definition-id'), 'a');
+        assert.equal(await pickerOptions.getAttribute('data-definition-id'), 'a');
         await pickerSearch.press('Enter');
         assert.equal(await page.evaluate(() => h.transactions.length), 0);
         assert.equal(await page.getByRole('button', {name: '插入脚注', exact: true}).evaluate(el => el === document.activeElement), true);

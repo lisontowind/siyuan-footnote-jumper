@@ -1,5 +1,5 @@
 import {Dialog, confirm, fetchSyncPost, getActiveEditor, getAllEditor, getFrontend, IOperation, IProtyle, Plugin, Protyle, showMessage} from "siyuan";
-import {applyInsertionToEditor, applyNormalizationToEditor, buildDocumentSnapshot, documentContentSignature, DEFAULT_PREFERENCES, DocumentSnapshot, FootnotePreferences, includeQueuedBlocks, NormalizationOptions, prepareInsertion, prepareNormalization, resolveNormalizationOptions} from "./document";
+import {applyInsertionToEditor, applyNormalizationToEditor, buildDocumentSnapshot, documentContentSignature, DEFAULT_PREFERENCES, DocumentSnapshot, FootnotePreferences, FootnoteTransaction, includeQueuedBlocks, NormalizationOptions, prepareInsertion, prepareMissingDefinition, prepareNormalization, resolveNormalizationOptions} from "./document";
 import {FootnoteSidebar, IncrementalList} from "./sidebar";
 import {flushDocumentEdits} from "./editing";
 
@@ -53,7 +53,7 @@ export class FootnoteManager {
     private request = 0;
     private visibility?: MutationObserver;
     private visible = false;
-    private pendingSelection?: {rootId: string; blockId: string; focus?: boolean};
+    private pendingSelection?: {rootId: string; blockId: string; focus?: boolean; repair?: boolean};
     private snapshot?: DocumentSnapshot;
     private refreshing?: PanelRefresh;
     private insertionDialog?: Dialog;
@@ -75,6 +75,7 @@ export class FootnoteManager {
                 this.sidebar = new FootnoteSidebar(dock.element as HTMLElement, this.plugin.app, {
                     navigate: (id) => void this.host.navigate(id).catch((error) => this.error(error)),
                     normalize: (options) => void this.normalize(options),
+                    repairMissing: (rootId, label) => void this.repairMissing(rootId, label),
                     refresh: () => {
                         if (this.manualRefreshPending || this.manualRefreshing || this.refreshing || this.busy) return;
                         this.manualRefreshPending = true;
@@ -409,10 +410,12 @@ export class FootnoteManager {
             if (revision !== this.revision) {this.schedule(1000, state.required); return;}
             this.snapshot = snapshot;
             if (!this.visible || !this.sidebar) return;
-            if (this.pendingSelection?.rootId === snapshot.rootId
-                && snapshot.notes.some((note) => note.blockId === this.pendingSelection.blockId)) {
-                this.sidebar.selectNew(this.pendingSelection.blockId, this.pendingSelection.focus ?? true);
-                this.pendingSelection = undefined;
+            if (this.pendingSelection?.rootId === snapshot.rootId) {
+                const {blockId, focus, repair} = this.pendingSelection;
+                if (snapshot.notes.some((note) => note.blockId === blockId)) {
+                    this.sidebar.selectNew(blockId, focus ?? true);
+                    this.pendingSelection = undefined;
+                } else if (repair && !snapshot.pending) this.pendingSelection = undefined;
             }
             this.sidebar.render(snapshot, editor.protyle.title?.editElement?.textContent || "当前文档");
         } catch (error) {
@@ -487,32 +490,7 @@ export class FootnoteManager {
                 return allocated[index++];
             });
             if (transactionSignature(transaction) !== transactionSignature(reviewed)) throw new Error("整理目标已改变，请重试");
-            const selection = window.getSelection();
-            const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
-            const bookmark = range && {startContainer: range.startContainer, startOffset: range.startOffset,
-                endContainer: range.endContainer, endOffset: range.endOffset};
-            const local = applyNormalizationToEditor(editor.protyle.wysiwyg.element, transaction, rootId);
-            try {
-                editor.transaction(transaction.forward, transaction.undo);
-            } catch (error) {
-                local.rollback();
-                if (bookmark) {
-                    const restored = document.createRange();
-                    restored.setStart(bookmark.startContainer, bookmark.startOffset);
-                    restored.setEnd(bookmark.endContainer, bookmark.endOffset);
-                    selection.removeAllRanges(); selection.addRange(restored);
-                }
-                throw error;
-            }
-            // Keep the next native edit's undo baseline in sync with the new DOM.
-            const lastHTMLs = editor.protyle.wysiwyg.lastHTMLs;
-            if (lastHTMLs) {
-                for (const operation of transaction.forward) delete lastHTMLs[operation.id];
-                for (const block of Array.from(editor.protyle.wysiwyg.element.querySelectorAll<HTMLElement>("[data-node-id]"))) {
-                    if (block.closest('[data-type="NodeBlockQueryEmbed"]')) continue;
-                    lastHTMLs[block.dataset.nodeId] = block.outerHTML;
-                }
-            }
+            this.submitDocumentTransaction(editor, transaction, rootId);
             this.previousLabels.delete(rootId);
             this.sidebar?.invalidateEditor();
             this.host.changed(snapshot.rootId);
@@ -520,6 +498,67 @@ export class FootnoteManager {
             this.schedule(1000, true);
         } catch (error) {this.error(error);}
         finally {this.setBusy(false);}
+    }
+
+    async repairMissing(rootId: string, label: string) {
+        if (this.busy || this.disposed || this.insertionDialog) return;
+        this.captureMain();
+        const editor = this.main;
+        if (!editor || editor.protyle.block.rootID !== rootId) return;
+        if (this.pendingSelection?.rootId === rootId && this.pendingSelection.repair) {
+            showMessage("正在刷新脚注，请稍候");
+            return;
+        }
+        this.setBusy(true);
+        try {
+            this.assertWritable(editor);
+            await this.flush(editor);
+            const revision = this.revision;
+            const snapshot = await this.read(editor);
+            this.assertWritable(editor);
+            if (snapshot.rootId !== rootId || editor.protyle.block.rootID !== rootId || revision !== this.revision) {
+                throw new Error("当前文档已改变，请刷新后重试");
+            }
+            const transaction = prepareMissingDefinition(snapshot, label, () => {
+                if (typeof window.Lute?.NewNodeID !== "function") throw new Error("思源块 ID 生成器尚未就绪，请重试");
+                return window.Lute.NewNodeID();
+            });
+            this.submitDocumentTransaction(editor, transaction, rootId);
+            this.pendingSelection = {rootId, blockId: transaction.definitionId, focus: true, repair: true};
+            this.host.changed(rootId);
+            showMessage(`已补建脚注 [^${escapeHTML(label)}]，可在侧栏编辑内容`);
+            this.schedule(1000, true);
+        } catch (error) {this.error(error);}
+        finally {this.setBusy(false);}
+    }
+
+    private submitDocumentTransaction(editor: Protyle, transaction: FootnoteTransaction, rootId: string) {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+        const bookmark = range && {startContainer: range.startContainer, startOffset: range.startOffset,
+            endContainer: range.endContainer, endOffset: range.endOffset};
+        const local = applyNormalizationToEditor(editor.protyle.wysiwyg.element, transaction, rootId);
+        try {
+            editor.transaction(transaction.forward, transaction.undo);
+        } catch (error) {
+            local.rollback();
+            if (bookmark) {
+                const restored = document.createRange();
+                restored.setStart(bookmark.startContainer, bookmark.startOffset);
+                restored.setEnd(bookmark.endContainer, bookmark.endOffset);
+                selection.removeAllRanges(); selection.addRange(restored);
+            }
+            throw error;
+        }
+        // Keep the next native edit's undo baseline in sync with the new DOM.
+        const lastHTMLs = editor.protyle.wysiwyg.lastHTMLs;
+        if (lastHTMLs) {
+            for (const operation of transaction.forward) delete lastHTMLs[operation.id];
+            for (const block of Array.from(editor.protyle.wysiwyg.element.querySelectorAll<HTMLElement>("[data-node-id]"))) {
+                if (block.closest('[data-type="NodeBlockQueryEmbed"]')) continue;
+                lastHTMLs[block.dataset.nodeId] = block.outerHTML;
+            }
+        }
     }
 
     async insert(editor: Protyle, block: HTMLElement) {

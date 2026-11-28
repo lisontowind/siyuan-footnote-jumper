@@ -1,5 +1,5 @@
 import {confirm, fetchSyncPost, getActiveEditor, getAllEditor, getFrontend, IOperation, IProtyle, Menu, openMobileFileById, openTab, Plugin, showMessage} from "siyuan";
-import {DefinitionCandidate, indexDefinitions, parseDefinition, readDocumentDefinitions, readOrderedDefinitions, StoredDefinition} from "./definitions";
+import {DefinitionCandidate, indexDefinitions, parseDefinition, readDocumentDefinitions, readOrderedDefinitions, StoredDefinition, SUPPLEMENTAL_FOOTNOTE} from "./definitions";
 import {FootnoteManager} from "./manager";
 import {DEFAULT_PREFERENCES, FootnotePreferences} from "./document";
 import {flushDocumentEdits, TABLE_SAVE_MESSAGE} from "./editing";
@@ -187,12 +187,17 @@ export default class FootnoteJumperPlugin extends Plugin {
                     unknown = true;
                     continue;
                 }
-                // Ordinary text updates need no new SQL definition index.
+                // Refresh legacy lists when the heading or reference that
+                // identified them changes. Unrelated text keeps its cache.
                 const state = this.documentDefinitions.get(rootId);
                 const wasDefinition = Array.from(state?.definitions.values() || []).some((definition) =>
-                    (definition.candidates || [definition]).some((candidate) => candidate.blockId === operation.id));
+                    (definition.candidates || [definition]).some((candidate) =>
+                        candidate.blockId === operation.id || candidate.listEvidenceBlockId === operation.id));
+                const newListEvidence = state?.definitions.size === 0 && typeof operation.data === "string"
+                    && (/\[\^\d+\]/.test(operation.data)
+                        || /NodeHeading/.test(operation.data) && />(脚注|腳註|footnotes?)</i.test(operation.data));
                 if (operation.action !== "update" || wasDefinition || state?.loading
-                    || (typeof operation.data === "string" && /\[\^[^\]\s:]+\]:|NodeList|custom-footnote-label/.test(operation.data))) {
+                    || newListEvidence || (typeof operation.data === "string" && /\[\^[^\]\s:]+\]:|NodeList|custom-footnote-label/.test(operation.data))) {
                     roots.add(rootId);
                 }
                 this.markOperationDirty(rootId, operation.id);
@@ -1283,16 +1288,18 @@ export default class FootnoteJumperPlugin extends Plugin {
         return this.indexBlockDefinitions(blocks, candidates);
     }
 
-    private parseBlockDefinition(block: HTMLElement) {
+    private parseBlockDefinition(block: HTMLElement): Omit<DefinitionCandidate, "blockId"> {
         if (block.closest('[data-type="NodeBlockQueryEmbed"]')) return undefined;
         if (block.dataset.type && ["NodeParagraph", "NodeHeading"].indexOf(block.dataset.type) < 0) return undefined;
-        return parseDefinition(this.getVisibleText(block)) || this.orderedDefinitionBlocks.get(block);
+        const literal = parseDefinition(this.getVisibleText(block));
+        if (!literal) return this.orderedDefinitionBlocks.get(block);
+        return block.getAttribute(SUPPLEMENTAL_FOOTNOTE) === "true" ? {...literal, supplemental: true} : literal;
     }
 
     private indexBlockDefinitions(blocks: HTMLElement[], candidates: DefinitionCandidate[] = []) {
         for (const block of blocks) this.orderedDefinitionBlocks.delete(block);
         const literals = blocks.map((block) => ({block, parsed: this.parseBlockDefinition(block)})).filter((item) => item.parsed);
-        if (!literals.length && !candidates.some((candidate) => !candidate.listId)) {
+        if (literals.every(({parsed}) => parsed.supplemental) && !candidates.some((candidate) => !candidate.listId && !candidate.supplemental)) {
             const first = blocks[0];
             const editor = first?.closest<HTMLElement>(".protyle-wysiwyg");
             const rootId = editor ? this.editorProtyles.get(editor)?.block?.rootID : undefined;

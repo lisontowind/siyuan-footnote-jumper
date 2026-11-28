@@ -330,6 +330,39 @@
         button { flex-shrink: 0; height: 34px; }
     }
     &__search-icon { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--footnote-muted); pointer-events: none; }
+    &__filters {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px;
+        margin: 0 12px 6px;
+        input, select {
+            min-width: 0;
+            height: 32px;
+            box-sizing: border-box;
+            border: 1px solid var(--footnote-line);
+            border-radius: 6px;
+            background: var(--b3-theme-surface);
+            color: inherit;
+            font-size: 12px;
+        }
+        input { padding: 0 10px; }
+        input::placeholder { color: var(--footnote-muted); }
+    }
+    &__filter-count { margin: 0 12px 4px; color: var(--footnote-muted); font-size: 11px; }
+    &__missing {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 0 12px;
+        padding: 12px;
+        border: 1px solid var(--footnote-line);
+        border-radius: var(--footnote-radius);
+        color: var(--footnote-muted);
+        font-size: 12px;
+    }
+    &__missing[hidden], &__editor[hidden] { display: none; }
     &__list {
         max-height: clamp(120px, 28vh, 320px);
         overflow: auto;

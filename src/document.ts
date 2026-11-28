@@ -1,6 +1,6 @@
 import type {IOperation} from "siyuan";
-import {parseDefinition, readOrderedDefinitions} from "./definitions";
-import {isSuperscript, markerIsSuperscript, replaceTextRun, visitInline, wrapTextRun} from "./inline";
+import {isFootnoteHeading, parseDefinition, readOrderedDefinitions, SUPPLEMENTAL_FOOTNOTE} from "./definitions";
+import {isSuperscript, markerIsSuperscript, nativeReferenceText, replaceTextRun, visitInline, wrapTextRun} from "./inline";
 export {replaceTextRun} from "./inline";
 
 export const NATIVE_REF_CLASS = "siyuan-footnote-native-ref";
@@ -66,9 +66,10 @@ export function auditFootnoteFormat(snapshot: DocumentSnapshot, options: Footnot
     if (snapshot.references.some((ref) => ref.kind !== options.format
         || ref.native && ref.native.dataset.subtype !== "s")) issues.push("引用写法");
     if (snapshot.notes.some((note) => note.blockId)
-        && snapshot.definitionFormat !== (options.format === "text" ? "literal" : options.definitionFormat)) issues.push("定义格式");
+        && (snapshot.definitionFormat !== (options.format === "text" ? "literal" : options.definitionFormat)
+            || snapshot.definitionFormat === "list" && snapshot.notes.some((note) => note.blockId && !note.listId))) issues.push("定义格式");
     if (options.format === "block" && snapshot.references.some((ref) => ref.kind === "block"
-        && ref.native?.textContent !== (options.blockLabel === "brackets" ? `[${ref.label}]` : `[^${ref.label}]`))) issues.push("块引编号");
+        && nativeReferenceText(ref.native) !== (options.blockLabel === "brackets" ? `[${ref.label}]` : `[^${ref.label}]`))) issues.push("块引编号");
     if (options.superscript && snapshot.references.some((ref) => ref.native ? !isSuperscript(ref.native)
         : !markerIsSuperscript(ref.run || [], ref.start, ref.end))) issues.push("引用上标");
     if (options.renumber && snapshot.notes.some((note, index) => note.label !== String(index + 1))) issues.push("连续编号");
@@ -105,6 +106,32 @@ export function cleanFootnoteDOM(root: HTMLElement | DocumentFragment) {
     }
     for (const caret of Array.from(root.querySelectorAll("wbr"))) caret.remove();
     root.normalize();
+}
+
+function hasSuperscriptPadding(marker: HTMLElement) {
+    return marker.matches('[data-type~="sup"]') && /^\u2060\[\^?[^\]\s:]+\]$/.test(marker.textContent);
+}
+
+function removeFollowingCaretStop(marker: HTMLElement) {
+    // BlockDOM displays a caret stop after a word-joiner-prefixed superscript.
+    // Sending it back as text makes Lute add a second one when saving.
+    const next = marker.nextSibling as Text;
+    if (next?.nodeType !== 3 || !next.data.startsWith("\u200b")) return false;
+    next.data = next.data.slice(1);
+    if (!next.data) next.remove();
+    return true;
+}
+
+function footnoteTransactionHTML(html: string) {
+    // Keep caret stops in snapshots so editor selection offsets still match.
+    if (html.indexOf("\u2060") < 0) return html;
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    let changed = false;
+    for (const marker of Array.from(container.querySelectorAll<HTMLElement>('[data-type~="sup"]'))) {
+        if (hasSuperscriptPadding(marker) && removeFollowingCaretStop(marker)) changed = true;
+    }
+    return changed ? container.innerHTML : html;
 }
 
 /** Compare content across native editing copies without view/save metadata.
@@ -208,14 +235,16 @@ export function buildDocumentSnapshot(rootId: string, dom: string, overlays: HTM
         const parent = block.parentElement?.closest<HTMLElement>("[data-node-id]");
         return block.dataset.nodeId !== rootId && (!parent || parent.dataset.nodeId === rootId);
     });
-    let definitions = blocks.map((block) => ({block, parsed: definition(block), listId: undefined as string,
+    const definitions = blocks.map((block) => ({block, parsed: definition(block), listId: undefined as string,
         itemId: undefined as string})).filter((item) => item.parsed);
-    const definitionFormat = definitions.length ? "literal" : "list";
     const blocksById = new Map(blocks.map((block) => [block.dataset.nodeId, block]));
-    if (!definitions.length) definitions = readOrderedDefinitions(container, rootId).map((note) => ({
-        block: blocksById.get(note.blockId),
-        parsed: {id: note.id, content: note.content}, listId: note.listId, itemId: note.itemId,
-    })).filter((item) => item.block);
+    const ordered = definitions.every(({block}) => block.getAttribute(SUPPLEMENTAL_FOOTNOTE) === "true")
+        ? readOrderedDefinitions(container, rootId) : [];
+    const definitionFormat = ordered.length || !definitions.length ? "list" : "literal";
+    for (const note of ordered) {
+        const block = blocksById.get(note.blockId);
+        if (block) definitions.push({block, parsed: {id: note.id, content: note.content}, listId: note.listId, itemId: note.itemId});
+    }
     const byBlock = new Map<string, IndexedFootnote>();
     const byLabel = new Map<string, IndexedFootnote[]>();
     for (const {block, parsed, listId, itemId} of definitions) {
@@ -253,7 +282,7 @@ export function buildDocumentSnapshot(rootId: string, dom: string, overlays: HTM
     const add = (ref: FootnoteReference, targets: IndexedFootnote[]) => {
         references.push(ref);
         if (!targets.length) {
-            const key = ref.kind === "block" ? `missing-block:${ref.targetId}` : `missing-label:${ref.label}`;
+            const key = `missing-label:${ref.label}`;
             if (!missing.has(key)) missing.set(key, {key, label: ref.label, content: "未找到脚注定义",
                 references: [], duplicate: false, missing: true});
             targets = [missing.get(key)];
@@ -275,13 +304,13 @@ export function buildDocumentSnapshot(rootId: string, dom: string, overlays: HTM
             if (ignoredTargets.has(native.dataset.id)) return;
             // SiYuan can reference either a list item or its definition paragraph.
             // The displayed anchor may be [1], [^1], or a native dynamic anchor.
-            const anchor = native.textContent?.trim();
+            const anchor = nativeReferenceText(native);
             // Older conversions could save a native anchor while its target was
             // temporarily deleted. Repair only empty targets with an exact label.
             const orphanLabel = !native.dataset.id && anchor?.match(/^\[\^?([^\]\s:]+)\]$/)?.[1];
             const recovered = orphanLabel && byLabel.get(orphanLabel);
             const target = byTarget.get(native.dataset.id) || (recovered?.length === 1 ? recovered[0] : undefined);
-            const marker = native.textContent?.trim().match(/^\[\^([^\]\s:]+)\]$/);
+            const marker = anchor.match(/^\[\^([^\]\s:]+)\]$/);
             // A marker-shaped broken native ref is diagnosable; arbitrary refs stay native.
             if (!target && !marker) return;
             if (!target && allIds.has(native.dataset.id)) return;
@@ -295,9 +324,11 @@ export function buildDocumentSnapshot(rootId: string, dom: string, overlays: HTM
     const signature = Array.from(container.childNodes).map((node) =>
         node.nodeType === 1 ? (node as HTMLElement).outerHTML : node.textContent).join("");
     const staleReferenceCount = notes.filter((note) => !note.missing).reduce((count, note) => count
-        + note.references.filter((ref) => ref.kind === "text" ? ref.label !== note.label
-            : ref.native.textContent?.trim() !== `[^${note.label}]`
-                && ref.native.textContent?.trim() !== `[${note.label}]`).length, 0);
+        + note.references.filter((ref) => {
+            if (ref.kind === "text") return ref.label !== note.label;
+            const anchor = nativeReferenceText(ref.native);
+            return anchor !== `[^${note.label}]` && anchor !== `[${note.label}]`;
+        }).length, 0);
     return {rootId, container, blocks, topLevel, notes, references, signature, pending,
         definitionFormat, staleReferenceCount} as DocumentSnapshot;
 }
@@ -337,9 +368,24 @@ function replaceReference(ref: FootnoteReference, kind: "text" | "block", label:
         return;
     }
     const source = document.createElement("span");
+    if (ref.native && hasSuperscriptPadding(ref.native)) removeFollowingCaretStop(ref.native);
     const nodes = ref.native ? textNodes(ref.native) : ref.run;
-    const start = ref.native ? 0 : ref.start;
+    let start = ref.native ? 0 : ref.start;
     const end = ref.native ? ref.native.textContent.length : ref.end;
+    let paddedText = false;
+    if (!ref.native) {
+        let offset = 0;
+        for (const node of nodes) {
+            const next = offset + node.data.length;
+            if (start < next) {
+                paddedText = start === offset + 1 && end === next && node.parentElement.firstChild === node
+                    && hasSuperscriptPadding(node.parentElement);
+                if (paddedText) start--;
+                break;
+            }
+            offset = next;
+        }
+    }
     const boundary = nodes.find((node) => node.data.length)?.parentElement.closest<HTMLElement>('td, th, [contenteditable="true"]')
         || nodes[0]?.parentElement.closest<HTMLElement>("[data-node-id]");
     // Isolate the whole marker from surrounding styled text before flattening.
@@ -347,6 +393,7 @@ function replaceReference(ref: FootnoteReference, kind: "text" | "block", label:
         source.append(ref.native.cloneNode(true));
         ref.native.replaceWith(source);
     } else wrapTextRun(nodes, start, end, source, boundary);
+    if (paddedText) removeFollowingCaretStop(source);
     const replacement = kind === "block" ? createNativeReference(label, targetId) : document.createElement("span");
     if (ref.native) {
         for (const attr of Array.from(ref.native.attributes)) replacement.setAttribute(attr.name, attr.value);
@@ -427,12 +474,18 @@ export function prepareNormalization(snapshot: DocumentSnapshot, options: Normal
         const start = match[0].indexOf("[^") + 2;
         replaceTextRun(nodes, start, start + note.label.length, document.createTextNode(labels.get(note.blockId)));
     }
-    if (options.definitionFormat) return normalizeDefinitionLayout(snapshot, options, labels, before, mapping, newId);
+    if (options.definitionFormat) {
+        const transaction = normalizeDefinitionLayout(snapshot, options, labels, before, mapping, newId);
+        for (const operation of [...transaction.forward, ...transaction.undo]) {
+            if (typeof operation.data === "string") operation.data = footnoteTransactionHTML(operation.data);
+        }
+        return transaction;
+    }
     const forward: IOperation[] = [], undo: IOperation[] = [];
     for (const block of snapshot.blocks) {
         if (block.outerHTML === before.get(block.dataset.nodeId)) continue;
-        forward.push({action: "update", id: block.dataset.nodeId, data: block.outerHTML});
-        undo.push({action: "update", id: block.dataset.nodeId, data: before.get(block.dataset.nodeId)});
+        forward.push({action: "update", id: block.dataset.nodeId, data: footnoteTransactionHTML(block.outerHTML)});
+        undo.push({action: "update", id: block.dataset.nodeId, data: footnoteTransactionHTML(before.get(block.dataset.nodeId))});
     }
     return {forward, undo, mapping, referenceCount: snapshot.references.length};
 }
@@ -482,7 +535,7 @@ function normalizeDefinitionLayout(snapshot: DocumentSnapshot, options: Normaliz
     let list: HTMLElement;
     if (options.definitionFormat === "list") {
         // Reuse an existing terminal list so repeated normalization is a no-op.
-        const existing = snapshot.notes[0]?.listId;
+        const existing = snapshot.notes.find((note) => note.listId)?.listId;
         list = existing ? snapshot.topLevel.find((block) => block.dataset.nodeId === existing) : undefined;
         if (!list) list = make("NodeList", "list");
     }
@@ -503,6 +556,7 @@ function normalizeDefinitionLayout(snapshot: DocumentSnapshot, options: Normaliz
             const editable = block.querySelector('[contenteditable="true"]') || block;
             editable.insertBefore(document.createTextNode(`[^${labels.get(note.blockId)}]: `), editable.firstChild);
         }
+        block.removeAttribute(SUPPLEMENTAL_FOOTNOTE);
         if (options.definitionFormat === "list") block.setAttribute("custom-footnote-label", labels.get(note.blockId));
         else block.removeAttribute("custom-footnote-label");
         const oldItem = note.listId ? block.parentElement : undefined;
@@ -645,14 +699,16 @@ export function prepareInsertion(snapshot: DocumentSnapshot, sourceId: string, s
     }
     const existing = options.existingId && snapshot.notes.find((note) => note.blockId === options.existingId);
     if (options.existingId && (!existing || existing.duplicate || existing.missing)) throw new Error("目标脚注已改变，请重新选择");
-    const ordered = snapshot.notes.filter((note) => note.listId);
-    const label = existing ? existing.label : ordered.length ? String(Math.max(...ordered.map((note) => Number(note.label))) + 1) : nextFootnoteLabel(snapshot);
-    if (!existing && ordered.length && snapshot.notes.some((note) => note.missing && note.label === label)) {
+    const last = lastListDefinition(snapshot);
+    const listLabel = last && String(Number(last.label) + 1);
+    const reserved = listLabel && snapshot.notes.some((note) => note.blockId && note.label === listLabel);
+    const label = existing ? existing.label : listLabel && !reserved ? listLabel : nextFootnoteLabel(snapshot);
+    if (!existing && !reserved && listLabel && snapshot.notes.some((note) => note.missing && note.label === listLabel)) {
         throw new Error("下一个列表序号已有缺失引用，请先修复后再插入");
     }
     const definitionId = existing ? existing.blockId : newId();
     const content = options.content?.trim() || "";
-    const oldHTML = source.outerHTML;
+    const oldHTML = footnoteTransactionHTML(source.outerHTML);
     const preferences = options.preferences;
     const marker = preferences?.format === "text" ? document.createElement("span") : createNativeReference(label, definitionId);
     marker.textContent = preferences?.format === "block" && preferences.blockLabel === "brackets" ? `[${label}]` : `[^${label}]`;
@@ -660,76 +716,119 @@ export function prepareInsertion(snapshot: DocumentSnapshot, sourceId: string, s
     // Locate the exact inserted marker, even when this target is already referenced in the same block.
     replaceTextRun(nodes, start, end, marker);
     const insertionIndex = Array.from(source.querySelectorAll("span")).indexOf(marker);
-    const referenceUpdate: IOperation = {action: "update", id: sourceId, data: source.outerHTML};
-    const forward: IOperation[] = [];
-    const undo: IOperation[] = [{action: "update", id: sourceId, data: oldHTML}];
-    if (existing) return {forward: [referenceUpdate], undo, mapping: [], referenceCount: 1, insertionIndex, label, definitionId, created: false};
-    const makeBlock = (id: string, heading: boolean, text: string) => {
-        const block = document.createElement("div");
-        block.dataset.nodeId = id;
-        block.dataset.type = heading ? "NodeHeading" : "NodeParagraph";
-        block.className = heading ? "h2" : "p";
-        if (heading) block.dataset.subtype = "h2";
-        const editable = document.createElement("div");
-        editable.setAttribute("contenteditable", "true");
-        editable.setAttribute("spellcheck", "false");
-        editable.textContent = text;
-        block.append(editable);
-        const attrs = document.createElement("div");
-        attrs.className = "protyle-attr";
-        attrs.setAttribute("contenteditable", "false");
-        block.append(attrs);
-        return block.outerHTML;
-    };
+    const referenceUpdate: IOperation = {action: "update", id: sourceId, data: footnoteTransactionHTML(source.outerHTML)};
+    const undoReference: IOperation = {action: "update", id: sourceId, data: oldHTML};
+    const result = {mapping: [] as FootnoteTransaction["mapping"], referenceCount: 1, insertionIndex, label, definitionId, created: !existing};
+    if (existing) return {...result, forward: [referenceUpdate], undo: [undoReference]};
+    const useList = !snapshot.notes.some((note) => note.blockId)
+        && preferences?.format === "block" && preferences.definitionFormat === "list";
+    const layout = reserved ? "supplemental" : last || useList ? "list" : "literal";
+    const {forward, undo} = insertDefinition(snapshot, definitionId, label, content, layout, last, newId);
+    return {...result, forward: [...forward, referenceUpdate], undo: [...undo, undoReference]};
+}
+
+function lastListDefinition(snapshot: DocumentSnapshot) {
+    return snapshot.notes.reduce<IndexedFootnote>((last, note) =>
+        note.listId && (!last || Number(note.label) > Number(last.label)) ? note : last, undefined);
+}
+
+function makeDefinitionBlock(id: string, text: string, heading = false) {
+    const block = document.createElement("div");
+    block.dataset.nodeId = id;
+    block.dataset.type = heading ? "NodeHeading" : "NodeParagraph";
+    block.className = heading ? "h2" : "p";
+    if (heading) block.dataset.subtype = "h2";
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    editable.setAttribute("spellcheck", "false");
+    editable.textContent = text;
+    const attrs = document.createElement("div");
+    attrs.className = "protyle-attr";
+    attrs.setAttribute("contenteditable", "false");
+    block.append(editable, attrs);
+    return block;
+}
+
+function insertDefinition(snapshot: DocumentSnapshot, definitionId: string, label: string, content: string,
+    layout: "literal" | "list" | "supplemental", last: IndexedFootnote | undefined, newId: () => string) {
     const tail = snapshot.topLevel;
-    if (ordered.length) {
-        const last = ordered.slice().sort((a, b) => Number(b.label) - Number(a.label))[0];
-        const list = tail.find((block) => block.dataset.nodeId === last.listId);
-        const template = document.createElement("template");
-        template.innerHTML = makeBlock(definitionId, false, content);
-        const block = template.content.firstElementChild as HTMLElement;
+    const forward: IOperation[] = [], undo: IOperation[] = [];
+    const add = (block: HTMLElement, parentID: string, previousID?: string, nextID?: string) => {
+        forward.push({action: "insert", id: block.dataset.nodeId, data: block.outerHTML, parentID, previousID, nextID});
+        undo.unshift({action: "delete", id: block.dataset.nodeId});
+    };
+    const block = makeDefinitionBlock(definitionId, layout === "list" ? content : `[^${label}]: ${content}`);
+    if (layout === "supplemental") {
+        // Keep the list terminal and preserve its native numbering.
+        const index = tail.findIndex((entry) => entry.dataset.nodeId === last.listId);
+        if (index < 0) throw new Error("脚注列表已改变，请刷新后重试");
+        block.setAttribute(SUPPLEMENTAL_FOOTNOTE, "true");
+        const previous = tail[index - 1]?.dataset.nodeId;
+        add(block, snapshot.rootId, previous, previous ? undefined : last.listId);
+        return {forward, undo};
+    }
+    let item: HTMLElement;
+    if (layout === "list") {
         block.setAttribute("custom-footnote-label", label);
-        const item = document.createElement("div");
-        item.dataset.nodeId = newId(); item.dataset.type = "NodeListItem";
+        item = document.createElement("div");
+        item.dataset.nodeId = last ? newId() : ""; item.dataset.type = "NodeListItem";
         item.dataset.subtype = "o"; item.dataset.marker = `${label}.`; item.className = "li";
         const action = document.createElement("div"); action.className = "protyle-action";
         action.setAttribute("draggable", "true"); action.textContent = `${label}.`;
         item.append(action, block);
-        forward.push({action: "insert", id: item.dataset.nodeId, data: item.outerHTML, parentID: list.dataset.nodeId, previousID: last.itemId});
-        undo.unshift({action: "delete", id: item.dataset.nodeId});
-        return {forward: [...forward, referenceUpdate], undo, mapping: [], referenceCount: 1, insertionIndex, label, definitionId, created: true};
+        if (last) {
+            add(item, last.listId, last.itemId);
+            return {forward, undo};
+        }
     }
     // Reuse only a terminal top-level h2 section: no later h1/h2 ends it.
     let section = -1;
     tail.forEach((block, i) => {
         if (block.dataset.type !== "NodeHeading") return;
         const level = Number((block.dataset.subtype || "h1").slice(1));
-        if (level <= 2) section = level === 2 && blockText(block).trim() === "脚注" ? i : -1;
+        if (level <= 2) section = level === 2 && isFootnoteHeading(block) ? i : -1;
     });
     let previousID = tail[tail.length - 1]?.dataset.nodeId;
-    const insert = (id: string, html: string) => {
-        forward.push({action: "insert", id, data: html, parentID: snapshot.rootId, previousID});
-        undo.unshift({action: "delete", id});
-        previousID = id;
-    };
     if (section < 0) {
         const headingId = newId();
-        insert(headingId, makeBlock(headingId, true, "脚注"));
+        add(makeDefinitionBlock(headingId, "脚注", true), snapshot.rootId, previousID);
+        previousID = headingId;
     }
-    if (!snapshot.notes.some((note) => note.blockId) && preferences?.format === "block" && preferences.definitionFormat === "list") {
+    if (item) {
         const list = document.createElement("div");
         list.dataset.nodeId = newId(); list.dataset.type = "NodeList"; list.dataset.subtype = "o"; list.className = "list";
-        const item = document.createElement("div");
-        item.dataset.nodeId = newId(); item.dataset.type = "NodeListItem"; item.dataset.subtype = "o";
-        item.dataset.marker = `${label}.`; item.className = "li";
-        const action = document.createElement("div"); action.className = "protyle-action";
-        action.setAttribute("draggable", "true"); action.textContent = `${label}.`;
-        item.append(action);
-        item.insertAdjacentHTML("beforeend", makeBlock(definitionId, false, content));
-        item.querySelector("[data-node-id]").setAttribute("custom-footnote-label", label);
-        list.append(item); insert(list.dataset.nodeId, list.outerHTML);
-    } else insert(definitionId, makeBlock(definitionId, false, `[^${label}]: ${content}`));
-    return {forward: [...forward, referenceUpdate], undo, mapping: [], referenceCount: 1, insertionIndex, label, definitionId, created: true};
+        item.dataset.nodeId = newId();
+        list.append(item);
+        add(list, snapshot.rootId, previousID);
+    } else add(block, snapshot.rootId, previousID);
+    return {forward, undo};
+}
+
+export function prepareMissingDefinition(snapshot: DocumentSnapshot, label: string, newId: () => string): FootnoteTransaction & {definitionId: string} {
+    if (snapshot.pending) throw new Error("文档仍有待保存的块，请等待保存后重试");
+    const missing = snapshot.notes.find((note) => note.missing && note.label === label);
+    if (!missing) throw new Error("该脚注已更新，请刷新脚注面板");
+    if (snapshot.notes.some((note) => note.blockId && note.label === label)) {
+        throw new Error("该编号已有定义，请先检查引用目标或刷新序号");
+    }
+    const definitionId = newId();
+    const last = lastListDefinition(snapshot);
+    const layout = !last ? "literal" : label === String(Number(last.label) + 1) ? "list" : "supplemental";
+    const {forward, undo} = insertDefinition(snapshot, definitionId, label, "", layout, last, newId);
+    const sources = new Map<HTMLElement, string>();
+    for (const reference of missing.references) {
+        if (!reference.native) continue;
+        const block = reference.native.closest<HTMLElement>("[data-node-id]");
+        if (!sources.has(block)) sources.set(block, footnoteTransactionHTML(block.outerHTML));
+        reference.native.dataset.id = definitionId;
+        reference.native.dataset.subtype = "s";
+    }
+    for (const [block, before] of sources) {
+        const id = block.dataset.nodeId;
+        forward.push({action: "update", id, data: footnoteTransactionHTML(block.outerHTML)});
+        undo.unshift({action: "update", id, data: before});
+    }
+    return {forward, undo, mapping: [], referenceCount: missing.references.length, definitionId};
 }
 
 /** Apply normalization to loaded blocks before submitting the host transaction.

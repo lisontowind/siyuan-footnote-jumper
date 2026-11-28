@@ -4,6 +4,7 @@ import {auditFootnoteFormat, DEFAULT_PREFERENCES, DocumentSnapshot, FootnotePref
 interface SidebarActions {
     navigate(blockId: string): void;
     normalize(options: NormalizationOptions): void;
+    repairMissing(rootId: string, label: string): void;
     refresh(): void;
     preferences?(): FootnotePreferences;
     setPreferences?(preferences: FootnotePreferences): void;
@@ -182,6 +183,12 @@ export class FootnoteSidebar {
     private locateInput: HTMLInputElement;
     private locateButton: HTMLButtonElement;
     private locateStatus: HTMLElement;
+    private searchInput: HTMLInputElement;
+    private statusFilter: HTMLSelectElement;
+    private filterStatus: HTMLElement;
+    private filteredNotes: IndexedFootnote[] = [];
+    private missingPanel: HTMLElement;
+    private repairButton: HTMLButtonElement;
     private lastLocatedLabel?: string;
     private lastLocatedKey?: string;
     private referenceKey?: string;
@@ -242,9 +249,23 @@ export class FootnoteSidebar {
             </div>
             <div class="siyuan-footnote-sidebar__hint" data-locate-status role="status" aria-live="polite" hidden></div>
         </form>
+        <div class="siyuan-footnote-sidebar__filters" role="search" aria-label="搜索、筛选脚注">
+            <input type="search" class="b3-text-field" data-note-search aria-label="按内容搜索脚注" placeholder="按内容搜索" autocomplete="off">
+            <select class="b3-select" data-note-filter aria-label="按脚注状态筛选">
+                <option value="all">全部状态</option>
+                <option value="missing">缺失定义</option>
+                <option value="duplicate">编号重复</option>
+                <option value="unused">未引用</option>
+            </select>
+        </div>
+        <div class="siyuan-footnote-sidebar__filter-count" data-filter-status role="status" hidden></div>
         <div class="siyuan-footnote-sidebar__list" aria-label="脚注列表"></div>
         <div class="siyuan-footnote-sidebar__editor-title"><div class="siyuan-footnote-sidebar__editor-label"><strong>脚注原块</strong><span class="siyuan-footnote-sidebar__selected-number" data-selected-number hidden></span></div><span class="siyuan-footnote-sidebar__save-state">自动保存</span></div>
         <div class="siyuan-footnote-sidebar__editor"></div>
+        <div class="siyuan-footnote-sidebar__missing" data-missing-panel hidden>
+            <span>这个编号还没有脚注定义。</span>
+            <button type="button" class="b3-button b3-button--outline" data-action="repair-missing">补建定义</button>
+        </div>
         <div class="siyuan-footnote-sidebar__references" aria-label="被引段落">
             <div class="siyuan-footnote-sidebar__references-heading"><strong>被引段落</strong><span class="siyuan-footnote-sidebar__reference-count">0</span></div>
             <button type="button" class="b3-button b3-button--outline siyuan-footnote-sidebar__locate" hidden>定位脚注原块</button>
@@ -311,6 +332,23 @@ export class FootnoteSidebar {
         this.locateInput = element.querySelector("[data-locate-number]");
         this.locateButton = element.querySelector('[data-action="locate-number"]');
         this.locateStatus = element.querySelector("[data-locate-status]");
+        this.searchInput = element.querySelector("[data-note-search]");
+        this.statusFilter = element.querySelector("[data-note-filter]");
+        this.filterStatus = element.querySelector("[data-filter-status]");
+        this.missingPanel = element.querySelector("[data-missing-panel]");
+        this.repairButton = element.querySelector('[data-action="repair-missing"]');
+        let composingSearch = false;
+        const updateFilters = () => {this.notesReset = true; this.renderNotes();};
+        this.searchInput.addEventListener("compositionstart", () => {composingSearch = true;});
+        this.searchInput.addEventListener("compositionend", () => {composingSearch = false; updateFilters();});
+        this.searchInput.addEventListener("input", () => {if (!composingSearch) updateFilters();});
+        this.statusFilter.addEventListener("change", updateFilters);
+        this.repairButton.addEventListener("click", () => {
+            const note = this.notesByKey.get(this.selected);
+            if (note?.missing && this.rootId && !this.closed && !this.busy && !this.actions.readonly()) {
+                actions.repairMissing(this.rootId, note.label);
+            }
+        });
         element.querySelector(".siyuan-footnote-sidebar__quick-locate").addEventListener("submit", (event) => {
             event.preventDefault(); this.locateNumber();
         });
@@ -325,7 +363,7 @@ export class FootnoteSidebar {
             (group) => group.id, (group) => JSON.stringify([group.heading, group.excerpt, group.count]),
             (group) => this.createReferenceRow(group), "段落");
         this.normalizeButton = element.querySelector('[data-action="normalize"]');
-        this.format = element.querySelector("select");
+        this.format = element.querySelector("[data-reference-format-field] select");
         this.definitionFormat = element.querySelector("[data-definition-format]");
         this.blockLabel = element.querySelector("[data-block-label]");
         this.superscript = element.querySelector("[data-superscript]");
@@ -367,7 +405,7 @@ export class FootnoteSidebar {
             if (!key || !this.snapshot) return;
             this.selected = key;
             this.selectedKeys.set(this.rootId, key);
-            this.noteRows.setItems(this.snapshot.notes, false, this.notesByKey.get(key));
+            this.noteRows.setItems(this.filteredNotes, false, this.notesByKey.get(key));
             this.renderSelection();
             this.highlightSelection();
         });
@@ -416,7 +454,10 @@ export class FootnoteSidebar {
         this.lastLocatedLabel = label; this.lastLocatedKey = note.key;
         this.locateInput.removeAttribute("aria-invalid");
         this.selected = note.key; this.focusNew = false; this.selectedKeys.set(this.rootId, note.key);
-        this.noteRows.setItems(this.snapshot.notes, false, note);
+        if (this.filteredNotes.indexOf(note) < 0) {
+            this.clearNoteFilters();
+            this.renderNotes();
+        } else this.noteRows.setItems(this.filteredNotes, false, note);
         this.highlightSelection(); this.renderSelection();
         this.locateStatus.textContent = matches.length > 1
             ? `编号 [^${label}] 有 ${matches.length} 条脚注，已定位第 ${(previous + 1) % matches.length + 1} 条；再次定位可切换。`
@@ -484,6 +525,8 @@ export class FootnoteSidebar {
         this.normalizeButton.disabled = busy || !this.snapshot || this.actions.readonly();
         this.refreshNumbers.disabled = this.normalizeButton.disabled;
         this.locateInput.disabled = this.locateButton.disabled = busy || !this.snapshot;
+        this.searchInput.disabled = this.statusFilter.disabled = !this.snapshot;
+        this.repairButton.disabled = this.normalizeButton.disabled;
     }
 
     message(text: string) {this.status.textContent = text;}
@@ -496,6 +539,10 @@ export class FootnoteSidebar {
         this.destroyEditor();
         this.notesByKey.clear(); this.notesByLabel.clear();
         this.locateInput.value = ""; this.clearLocateFeedback();
+        this.clearNoteFilters();
+        this.filteredNotes = [];
+        this.missingPanel.hidden = true;
+        this.editorHost.hidden = false;
         this.noteRows.setItems([], true);
         this.referenceKey = undefined; this.referenceNote = undefined;
         this.referenceRows.setItems([], true);
@@ -532,7 +579,7 @@ export class FootnoteSidebar {
             if (!this.notesByLabel.has(note.label)) this.notesByLabel.set(note.label, []);
             this.notesByLabel.get(note.label).push(note);
         }
-        if (documentChanged) {this.locateInput.value = ""; this.clearLocateFeedback();}
+        if (documentChanged) {this.locateInput.value = ""; this.clearLocateFeedback(); this.clearNoteFilters();}
         else if (this.lastLocatedKey && this.notesByKey.get(this.lastLocatedKey)?.label !== this.lastLocatedLabel) this.clearLocateFeedback();
         this.updateFormatOptions();
         this.renderAudit();
@@ -554,12 +601,38 @@ export class FootnoteSidebar {
         if (this.activePanel === "notes") this.renderNotes();
     }
 
+    private clearNoteFilters() {
+        this.searchInput.value = "";
+        this.statusFilter.options[0].selected = true;
+        this.filterStatus.hidden = true;
+        this.notesReset = true;
+    }
+
     private renderNotes() {
         const snapshot = this.snapshot;
         if (!snapshot) return;
-        this.noteRows.setItems(snapshot.notes, this.notesReset, this.notesByKey.get(this.selected));
+        const query = this.searchInput.value.trim().toLocaleLowerCase();
+        const tokens = query ? query.split(/\s+/) : [];
+        const status = this.statusFilter.value;
+        const filtered = Boolean(query || status && status !== "all");
+        this.filteredNotes = filtered ? snapshot.notes.filter((note) => {
+            if (status === "missing" && !note.missing || status === "duplicate" && !note.duplicate
+                || status === "unused" && (note.missing || note.references.length > 0)) return false;
+            if (!tokens.length) return true;
+            if (note.missing) return false;
+            const content = note.content.toLocaleLowerCase();
+            return tokens.every((token) => content.includes(token));
+        }) : snapshot.notes;
+        this.filterStatus.hidden = !filtered;
+        if (filtered) this.filterStatus.textContent = `匹配 ${this.filteredNotes.length} 条`;
+        const note = this.notesByKey.get(this.selected);
+        const pinned = !filtered || this.filteredNotes.indexOf(note) >= 0 ? note : undefined;
+        this.noteRows.setItems(this.filteredNotes, this.notesReset, pinned);
         this.notesReset = false;
-        if (!snapshot.notes.length) this.renderEmptyList("还没有脚注", "在正文输入 /，选择「插入脚注」开始添加。");
+        if (!this.filteredNotes.length) {
+            if (filtered) this.renderEmptyList("没有匹配的脚注", "试试更换关键词或调整状态筛选。");
+            else this.renderEmptyList("还没有脚注", "在正文输入 /，选择「插入脚注」开始添加。");
+        }
         this.highlightSelection();
         this.renderSelection();
     }
@@ -615,10 +688,14 @@ export class FootnoteSidebar {
         selectedNumber.hidden = !note;
         selectedNumber.textContent = note ? `[^${note.label}]` : "";
         this.renderReferences(note);
+        const showMissing = Boolean(note?.missing && !this.closed);
+        this.missingPanel.hidden = !showMissing;
+        this.editorHost.hidden = showMissing;
+        this.repairButton.disabled = this.busy || this.actions.readonly();
         this.editorHost.classList.toggle("siyuan-footnote-sidebar__editor--empty", !note?.blockId || this.closed);
         if (!note?.blockId || this.closed) {
             this.destroyEditor();
-            this.editorHost.textContent = note?.missing ? "点击下方段落定位并修复脚注标记。" : "选择脚注以编辑原块。";
+            this.editorHost.textContent = "选择脚注以编辑原块。";
             return;
         }
         if (this.editorId === note.blockId && this.editor) {
