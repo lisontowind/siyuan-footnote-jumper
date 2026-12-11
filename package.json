@@ -1,7 +1,7 @@
 {
   "name": "siyuan-footnote-jumper",
-  "version": "0.2.14",
-  "description": "A SiYuan plugin for footnote editing, reference navigation, normalization and slash insertion.",
+  "version": "0.2.15",
+  "description": "A SiYuan plugin for footnote editing, reference navigation, normalization and ordinary block reference management.",
   "main": "index.js",
   "scripts": {
     "dev": "webpack --config webpack.config.js --mode development",

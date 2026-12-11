@@ -1,4 +1,5 @@
 import {App, Protyle, showMessage} from "siyuan";
+import type {BlockReference} from "./block-references";
 import {auditFootnoteFormat, DEFAULT_PREFERENCES, DocumentSnapshot, FootnotePreferences, IndexedFootnote, NormalizationOptions} from "./document";
 
 interface SidebarActions {
@@ -17,6 +18,9 @@ interface SidebarActions {
     readonly(): boolean;
     jumpEnabled(): boolean;
     setJumpEnabled(enabled: boolean): void;
+    blockReferencesOpened?(): void;
+    locateBlockReference?(reference: BlockReference): void;
+    editBlockReference?(reference: BlockReference): void;
 }
 
 /** Retain keyed rows and load adjacent batches as the viewport approaches either edge. */
@@ -167,13 +171,16 @@ export class IncrementalList<T> {
 }
 
 let sidebarPanelSequence = 0;
+const sidebarPanels = ["notes", "block-references", "settings"] as const;
+type SidebarPanel = typeof sidebarPanels[number];
 
 interface ReferenceGroup {id: string; heading: string; excerpt: string; count: number;}
 
 export class FootnoteSidebar {
-    private activePanel: "notes" | "settings" = "notes";
+    private activePanel: SidebarPanel = "notes";
     private notesPanel: HTMLElement;
     private settingsPanel: HTMLElement;
+    private blockReferences: BlockReferencePanel;
     private notesReset = false;
     private list: HTMLElement;
     private noteRows: IncrementalList<IndexedFootnote>;
@@ -227,7 +234,7 @@ export class FootnoteSidebar {
         element.innerHTML = `<div class="block__icons siyuan-footnote-sidebar__toolbar">
             <div class="block__logo"><svg class="block__logoicon"><use href="#iconFootnoteJumper"></use></svg>脚注</div>
             <span class="fn__flex-1"></span>
-            <label class="siyuan-footnote-sidebar__auto-refresh" title="仅面板打开时自动更新脚注列表；关闭自动刷新后可点击右侧按钮更新"><span>自动刷新</span><input type="checkbox" role="switch" aria-label="面板自动刷新" class="siyuan-footnote-sidebar__switch" data-panel-auto-refresh></label>
+            <label class="siyuan-footnote-sidebar__auto-refresh" title="仅面板打开时自动更新；关闭自动刷新后可点击右侧按钮更新"><span>自动刷新</span><input type="checkbox" role="switch" aria-label="面板自动刷新" class="siyuan-footnote-sidebar__switch" data-panel-auto-refresh></label>
             <button type="button" class="block__icon siyuan-footnote-sidebar__toolbar-button siyuan-footnote-sidebar__refresh" data-action="refresh" aria-label="刷新脚注面板" title="刷新脚注面板"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
             <button type="button" class="block__icon siyuan-footnote-sidebar__toolbar-button" data-type="min" aria-label="关闭脚注侧栏" title="关闭脚注侧栏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
         </div>
@@ -237,6 +244,7 @@ export class FootnoteSidebar {
         </div>
         <div class="siyuan-footnote-sidebar__tabs" role="tablist" aria-label="脚注侧栏面板">
             <button type="button" role="tab" data-panel="notes" aria-selected="true">脚注<span class="siyuan-footnote-sidebar__tab-count" data-note-count aria-hidden="true" hidden>0</span></button>
+            <button type="button" role="tab" data-panel="block-references" aria-selected="false" tabindex="-1">块引</button>
             <button type="button" role="tab" data-panel="settings" aria-selected="false" tabindex="-1">设置</button>
         </div>
         <section class="siyuan-footnote-sidebar__panel" data-panel-content="notes" role="tabpanel">
@@ -271,6 +279,13 @@ export class FootnoteSidebar {
             <button type="button" class="b3-button b3-button--outline siyuan-footnote-sidebar__locate" hidden>定位脚注原块</button>
             <div data-reference-rows></div><span class="siyuan-footnote-sidebar__reference-empty"></span>
         </div>
+        </section>
+        <section class="siyuan-footnote-sidebar__panel siyuan-block-reference-panel" data-panel-content="block-references" role="tabpanel" hidden>
+            <div class="siyuan-footnote-sidebar__filters" role="search" aria-label="搜索块引">
+                <input type="search" class="b3-text-field" data-block-reference-search aria-label="按显示文字或来源段落搜索" placeholder="搜索显示文字或来源段落" autocomplete="off">
+            </div>
+            <div class="siyuan-block-reference-panel__status" data-block-reference-status role="status"></div>
+            <div data-block-reference-list aria-label="块引列表"></div>
         </section>
         <section class="siyuan-footnote-sidebar__panel" data-panel-content="settings" role="tabpanel" hidden>
         <div class="siyuan-footnote-sidebar__panel-intro"><strong>脚注偏好</strong><p>设置后续插入的写法，也可整理当前文档。</p></div>
@@ -312,16 +327,18 @@ export class FootnoteSidebar {
         const jumpHint = element.querySelector<HTMLElement>("#footnote-jump-style-hint");
         jumpHint.id = `${panelId}-jump-hint`;
         element.querySelector("[data-jump-style]").setAttribute("aria-describedby", jumpHint.id);
-        for (const name of ["notes", "settings"] as const) {
+        for (const [index, name] of sidebarPanels.entries()) {
             const tab = element.querySelector<HTMLElement>(`[data-panel="${name}"]`);
-            const panel = name === "notes" ? this.notesPanel : this.settingsPanel;
+            const panel = element.querySelector<HTMLElement>(`[data-panel-content="${name}"]`);
             tab.id = `${panelId}-${name}-tab`; panel.id = `${panelId}-${name}`;
             tab.setAttribute("aria-controls", panel.id); panel.setAttribute("aria-labelledby", tab.id);
             tab.addEventListener("click", () => this.showPanel(name));
             tab.addEventListener("keydown", (event) => {
                 if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(event.key) < 0) return;
                 event.preventDefault();
-                const next = event.key === "Home" ? "notes" : event.key === "End" ? "settings" : name === "notes" ? "settings" : "notes";
+                const direction = event.key === "ArrowLeft" ? -1 : 1;
+                const next = event.key === "Home" ? sidebarPanels[0] : event.key === "End" ? sidebarPanels[sidebarPanels.length - 1]
+                    : sidebarPanels[(index + direction + sidebarPanels.length) % sidebarPanels.length];
                 this.showPanel(next); element.querySelector<HTMLElement>(`[data-panel="${next}"]`).focus();
             });
         }
@@ -362,6 +379,7 @@ export class FootnoteSidebar {
         this.referenceRows = new IncrementalList(this.references.querySelector("[data-reference-rows]"), this.notesPanel, 30,
             (group) => group.id, (group) => JSON.stringify([group.heading, group.excerpt, group.count]),
             (group) => this.createReferenceRow(group), "段落");
+        this.blockReferences = new BlockReferencePanel(element.querySelector('[data-panel-content="block-references"]'), actions);
         this.normalizeButton = element.querySelector('[data-action="normalize"]');
         this.format = element.querySelector("[data-reference-format-field] select");
         this.definitionFormat = element.querySelector("[data-definition-format]");
@@ -416,19 +434,30 @@ export class FootnoteSidebar {
         this.clear();
     }
 
-    showPanel(panel: "notes" | "settings") {
+    showPanel(panel: SidebarPanel) {
         if (panel === this.activePanel) return;
         this.activePanel = panel;
         this.notesPanel.hidden = panel !== "notes"; this.settingsPanel.hidden = panel !== "settings";
-        for (const name of ["notes", "settings"]) {
+        this.blockReferences.element.hidden = panel !== "block-references";
+        for (const name of sidebarPanels) {
             const tab = this.element.querySelector<HTMLElement>(`[data-panel="${name}"]`);
             tab.setAttribute("aria-selected", String(name === panel)); tab.tabIndex = name === panel ? 0 : -1;
         }
-        if (panel === "settings") {this.noteRows.suspend(); this.referenceRows.suspend();}
+        if (panel !== "notes") {this.noteRows.suspend(); this.referenceRows.suspend();}
         else if (!this.closed) {
             this.renderNotes(); this.noteRows.resume(); this.referenceRows.resume(); this.resize();
         }
+        if (this.showingBlockReferences) {
+            this.blockReferences.resume();
+            this.actions.blockReferencesOpened?.();
+        } else this.blockReferences.suspend();
     }
+
+    get showingBlockReferences() {return !this.closed && this.activePanel === "block-references";}
+
+    renderBlockReferences(refs: BlockReference[]) {this.blockReferences.render(refs);}
+
+    blockReferenceMessage(message: string) {this.blockReferences.message(message);}
 
     get protyle() {return this.editor?.protyle;}
 
@@ -522,6 +551,7 @@ export class FootnoteSidebar {
 
     setBusy(busy: boolean) {
         this.busy = busy;
+        this.blockReferences.setReadonly(busy || this.actions.readonly());
         this.normalizeButton.disabled = busy || !this.snapshot || this.actions.readonly();
         this.refreshNumbers.disabled = this.normalizeButton.disabled;
         this.locateInput.disabled = this.locateButton.disabled = busy || !this.snapshot;
@@ -532,6 +562,7 @@ export class FootnoteSidebar {
     message(text: string) {this.status.textContent = text;}
 
     clear(text = "请先打开文档") {
+        this.blockReferences.clear(text === "请先打开文档" ? text : "正在读取块引…");
         this.snapshot = undefined;
         this.updateFormatOptions();
         this.renderAudit();
@@ -765,8 +796,12 @@ export class FootnoteSidebar {
     }
 
     invalidateEditor() {this.destroyEditor(); this.snapshot = undefined;}
-    suspend() {this.closed = true; this.noteRows.suspend(); this.referenceRows.suspend(); this.destroyEditor();}
-    resume() {this.closed = false; if (this.activePanel === "notes") {this.renderNotes(); this.noteRows.resume(); this.referenceRows.resume();}}
+    suspend() {this.closed = true; this.noteRows.suspend(); this.referenceRows.suspend(); this.blockReferences.suspend(); this.destroyEditor();}
+    resume() {
+        this.closed = false;
+        if (this.activePanel === "notes") {this.renderNotes(); this.noteRows.resume(); this.referenceRows.resume();}
+        if (this.showingBlockReferences) this.blockReferences.resume();
+    }
     resize() {this.editor?.resize();}
 
     private destroyEditor() {
@@ -796,10 +831,112 @@ export class FootnoteSidebar {
 
     destroy() {
         this.suspend();
-        this.noteRows.destroy(); this.referenceRows.destroy(); this.notesByKey.clear(); this.notesByLabel.clear();
+        this.noteRows.destroy(); this.referenceRows.destroy(); this.blockReferences.destroy(); this.notesByKey.clear(); this.notesByLabel.clear();
         this.referenceNote = undefined; this.referenceKey = undefined;
         this.element.replaceChildren();
         this.snapshot = undefined;
         this.selectedKeys.clear();
     }
+}
+
+class BlockReferencePanel {
+    private search: HTMLInputElement;
+    private status: HTMLElement;
+    private refs = new Map<string, BlockReference>();
+    private rows: IncrementalList<BlockReference>;
+    private readonly = false;
+
+    constructor(readonly element: HTMLElement, private actions: SidebarActions) {
+        this.search = element.querySelector("[data-block-reference-search]");
+        this.status = element.querySelector("[data-block-reference-status]");
+        const list = element.querySelector<HTMLElement>("[data-block-reference-list]");
+        this.rows = new IncrementalList(list, element, 40, (ref) => ref.key,
+            (ref) => JSON.stringify([ref.anchor, ref.excerpt.slice(0, 160), ref.targetId, ref.mode, ref.missing]),
+            (ref) => this.createRow(ref), "块引");
+        this.rows.suspend();
+        let composing = false;
+        this.search.addEventListener("compositionstart", () => {composing = true;});
+        this.search.addEventListener("compositionend", () => {composing = false; this.filter(true);});
+        this.search.addEventListener("input", () => {if (!composing) this.filter(true);});
+        list.addEventListener("click", (event) => {
+            const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+            const ref = this.refs.get(button?.closest<HTMLElement>("[data-block-reference-key]")?.dataset.blockReferenceKey);
+            if (!ref || button.disabled) return;
+            if (button.dataset.referenceAction === "locate") this.actions.locateBlockReference?.(ref);
+            if (button.dataset.referenceAction === "open" && !ref.missing) this.actions.navigate(ref.targetId);
+            if (button.dataset.referenceAction === "edit" && !this.readonly) this.actions.editBlockReference?.(ref);
+        });
+    }
+
+    private createRow(ref: BlockReference) {
+        const row = document.createElement("div");
+        row.className = "siyuan-block-reference-panel__row";
+        row.dataset.blockReferenceKey = ref.key;
+        const locate = document.createElement("button");
+        locate.type = "button";
+        locate.dataset.referenceAction = "locate";
+        locate.className = "siyuan-block-reference-panel__locate";
+        locate.title = "定位正文中的这处块引";
+        const anchor = document.createElement("strong"), excerpt = document.createElement("span");
+        anchor.textContent = ref.anchor || "空锚文本";
+        excerpt.className = "siyuan-footnote-sidebar__excerpt";
+        excerpt.textContent = ref.excerpt.slice(0, 160);
+        locate.append(anchor, excerpt);
+        const footer = document.createElement("div");
+        footer.className = "siyuan-block-reference-panel__actions";
+        const state = document.createElement("span");
+        state.textContent = (ref.mode === "s" ? "静态" : "动态") + (ref.missing ? " · 目标已失效" : "");
+        if (ref.missing) state.classList.add("siyuan-block-reference-panel__missing");
+        footer.append(state);
+        for (const [action, text, disabled] of [["open", "打开目标", ref.missing], ["edit", "编辑", this.readonly]] as const) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.referenceAction = action;
+            button.className = "b3-button b3-button--outline";
+            button.textContent = text;
+            button.disabled = disabled;
+            footer.append(button);
+        }
+        row.append(locate, footer);
+        return row;
+    }
+
+    private filter(reset = false) {
+        const query = this.search.value.toLocaleLowerCase().trim();
+        const refs = Array.from(this.refs.values()).filter((ref) => !query
+            || [ref.anchor, ref.excerpt, ref.targetId].some((text) => text.toLocaleLowerCase().includes(query)));
+        if (reset) this.element.scrollTop = 0;
+        this.rows.setItems(refs, reset);
+        this.message(query ? `${refs.length} / ${this.refs.size} 处块引`
+            : refs.length ? `${refs.length} 处块引` : "当前文档没有普通块引");
+    }
+
+    render(refs: BlockReference[]) {
+        this.refs = new Map(refs.map((ref) => [ref.key, ref]));
+        this.search.disabled = false;
+        this.filter();
+    }
+
+    message(text: string) {this.status.textContent = text;}
+
+    clear(text: string) {
+        this.refs.clear();
+        this.search.value = "";
+        this.search.disabled = true;
+        this.element.scrollTop = 0;
+        this.rows.setItems([], true);
+        this.message(text);
+    }
+
+    setReadonly(readonly: boolean) {
+        if (this.readonly === readonly) return;
+        this.readonly = readonly;
+        for (const button of Array.from(this.element.querySelectorAll<HTMLButtonElement>('[data-reference-action="edit"]'))) {
+            button.disabled = readonly;
+        }
+    }
+
+    resume() {this.rows.resume();}
+    suspend() {this.rows.suspend();}
+    destroy() {this.rows.destroy();}
 }

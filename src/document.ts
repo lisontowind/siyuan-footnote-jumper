@@ -40,6 +40,7 @@ export interface DocumentSnapshot {
     topLevel: HTMLElement[];
     notes: IndexedFootnote[];
     references: FootnoteReference[];
+    footnoteSourceIds: Set<string>;
     signature: string;
     pending: boolean;
     definitionFormat: "literal" | "list";
@@ -122,7 +123,7 @@ function removeFollowingCaretStop(marker: HTMLElement) {
     return true;
 }
 
-function footnoteTransactionHTML(html: string) {
+export function footnoteTransactionHTML(html: string) {
     // Keep caret stops in snapshots so editor selection offsets still match.
     if (html.indexOf("\u2060") < 0) return html;
     const container = document.createElement("div");
@@ -329,7 +330,7 @@ export function buildDocumentSnapshot(rootId: string, dom: string, overlays: HTM
             const anchor = nativeReferenceText(ref.native);
             return anchor !== `[^${note.label}]` && anchor !== `[${note.label}]`;
         }).length, 0);
-    return {rootId, container, blocks, topLevel, notes, references, signature, pending,
+    return {rootId, container, blocks, topLevel, notes, references, footnoteSourceIds: definitionBlocks, signature, pending,
         definitionFormat, staleReferenceCount} as DocumentSnapshot;
 }
 
@@ -834,7 +835,7 @@ export function prepareMissingDefinition(snapshot: DocumentSnapshot, label: stri
 /** Apply normalization to loaded blocks before submitting the host transaction.
  * SiYuan leaves the active update and ordinary-editor deletes/moves to callers.
  * Missing insertion anchors belong to the kernel's unloaded document region. */
-export function applyNormalizationToEditor(root: HTMLElement, transaction: FootnoteTransaction, rootId: string) {
+export function applyNormalizationToEditor(root: HTMLElement, transaction: Pick<FootnoteTransaction, "forward">, rootId: string) {
     const find = (id: string) => Array.from(root.querySelectorAll<HTMLElement>("[data-node-id]"))
         .find((block) => block.dataset.nodeId === id && !block.closest('[data-type="NodeBlockQueryEmbed"]'));
     // Validate before making any changes, including operations for unloaded blocks.

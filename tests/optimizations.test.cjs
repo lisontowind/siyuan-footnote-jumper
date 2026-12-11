@@ -62,8 +62,9 @@ function host() {
     };
     const model = compile("document.ts", {"./definitions": definitions, "./inline": inline}, {document});
     const editing = compile("editing.ts", {siyuan: api, "./document": model}, {document, window: hostWindow});
+    const blockReferences = compile("block-references.ts", {siyuan: api, "./document": model, "./inline": inline}, {document});
     const Plugin = compile("index.ts", {siyuan: api, "./definitions": definitions, "./inline": inline, "./editing": editing,
-        "./document": model, "./manager": {FootnoteManager: class {}}, "./index.scss": {}}, {
+        "./document": model, "./manager": {FootnoteManager: class {}}, "./block-references": blockReferences, "./index.scss": {}}, {
         document, window: hostWindow, Date: HostDate, Node: window.Node, HTMLElement: window.HTMLElement,
         NodeFilter: {SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
     }).default;

@@ -2,7 +2,7 @@
   "name": "siyuan-footnote-jumper",
   "author": "lisontowind",
   "url": "https://github.com/lisontowind/siyuan-footnote-jumper",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "minAppVersion": "3.7.0",
   "kernels": [
     "all"
@@ -19,8 +19,8 @@
     "zh-CN": "脚注跳转"
   },
   "description": {
-    "default": "Edit footnotes in a sidebar, locate references, normalize formats and insert with slash commands.",
-    "zh-CN": "侧栏编辑脚注、定位被引段落，支持统一格式、连续编号和斜杠菜单插入。"
+    "default": "Edit footnotes in a sidebar, normalize formats, and find or edit ordinary block references.",
+    "zh-CN": "侧栏编辑脚注、统一格式，并查找、定位和调整正文中的普通块引。"
   },
   "readme": {
     "default": "README_en_US.md",

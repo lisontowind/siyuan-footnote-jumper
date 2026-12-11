@@ -13,13 +13,15 @@ const {parseHTML} = require("linkedom");
 const {document, window} = parseHTML("<html><body></body></html>");
 const workspace = path.resolve(__dirname, "..");
 const cache = {};
+let referenceAPI;
 function load(name) {
     if (cache[name]) return cache[name];
     const exports = cache[name] = {};
     const source = ts.transpileModule(fs.readFileSync(path.join(workspace, "src", name + ".ts"), "utf8"), {
         compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS},
     }).outputText;
-    vm.runInNewContext(source, {exports, require: name => load(name.replace("./", "")), document,
+    vm.runInNewContext(source, {exports, require: name => name === "siyuan" ? {fetchSyncPost: (...args) => referenceAPI(...args)}
+        : load(name.replace("./", "")), document,
         Node: window.Node, HTMLElement: window.HTMLElement});
     return exports;
 }
@@ -50,12 +52,13 @@ function canonical(dom) {
     let logs = "";
     const kernel = spawn(process.env.FOOTNOTE_KERNEL || "C:\\Program Files\\SiYuan\\resources\\kernel\\SiYuan-Kernel.exe",
         ["--workspace", data, "--home-dir", home, "serve", "--port", String(port), "--safe-mode"], {windowsHide: true});
-    const requestAPI = (name, body = {}) => new Promise((resolve, reject) => {
+    const requestAPI = (name, body = {}, raw = false) => new Promise((resolve, reject) => {
         const request = https.request(`https://127.0.0.1:${port}/api/${name}`, {
             method: "POST", rejectUnauthorized: false, headers: {"Content-Type": "application/json"},
         }, response => {
             let text = ""; response.on("data", data => text += data);
             response.on("end", () => {try {const value = JSON.parse(text);
+                if (raw) {resolve(value); return;}
                 if (value.code !== 0 && value.data?.reason === "indexUnavailable") {
                     const error = new Error(`${name}: ${text}`); error.reason = "indexUnavailable"; throw error;
                 }
@@ -276,6 +279,47 @@ function canonical(dom) {
                 definitionFormat: format === "text" ? "list" : "literal"});
             console.log(`Kernel native styles/targets/undo/redo passed: ${format}, ${blockLabel}`);
         }
+
+        referenceAPI = (url, body) => requestAPI(url.replace("/api/", ""), body, true);
+        const references = load("block-references");
+        const sourceDoc = await api("filetree/createDocWithMd", {notebook, path: "/ordinary-refs", markdown: "占位"});
+        const targetDoc = await api("filetree/createDocWithMd", {notebook, path: "/ordinary-targets", markdown: "占位"});
+        const source = nodeID(), local = nodeID(), external = nodeID(), note = nodeID();
+        const insert = (id, parentID, text) => ({action: "insert", id, parentID, data: paragraph(id, text)});
+        await submit([insert(local, sourceDoc, "块引原目标"), insert(external, targetDoc, "本次块引的新目标与正文"),
+            insert(note, targetDoc, "[^1]: 跨文档脚注")]);
+        await submit([insert(source, sourceDoc, ref(local, "重复") + " 正文 " + ref(local, "重复")
+            + " " + ref(note, "自定义脚注文字"))]);
+        const readRefs = async () => references.readBlockReferences(model.buildDocumentSnapshot(sourceDoc, await read(sourceDoc)));
+        const found = await readRefs();
+        assert.equal(found.length, 2);
+        const selection = found[1];
+        let keywordMatch;
+        for (let attempt = 0; attempt < 30 && !keywordMatch; attempt++) {
+            const searchResults = await references.searchBlockReferenceTargets("本次块引的新目标", selection, notebook);
+            keywordMatch = searchResults.find((item) => item.id === external && item.path);
+            if (!keywordMatch) await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        assert.ok(keywordMatch, "new target becomes visible to the full-text search index");
+        const pasted = await references.searchBlockReferenceTargets(`siyuan://blocks/${external}`, selection, notebook);
+        assert.equal(pasted[0]?.id, external);
+        const dynamicText = await references.readBlockReferenceText(external);
+        assert.match(dynamicText, /本次块引的新目标/);
+        const edit = references.prepareBlockReferenceEdit(selection, selection, {targetId: external, mode: "d", anchor: ""}, dynamicText);
+        await submit(edit.forward, edit.undo);
+        const afterEdit = await readRefs();
+        assert.deepEqual(Array.from(afterEdit, (item) => [item.targetId, item.mode]), [[local, "s"], [external, "d"]]);
+        await submit(edit.undo, edit.forward);
+        assert.deepEqual(Array.from(await readRefs(), (item) => [item.targetId, item.mode]), [[local, "s"], [local, "s"]]);
+        await submit(edit.forward, edit.undo);
+        assert.equal((await readRefs())[1].targetId, external);
+        await submit([{action: "delete", id: local}]);
+        const broken = await readRefs();
+        assert.equal(broken[0].missing, true);
+        const repair = references.prepareBlockReferenceEdit(broken[0], broken[0], {targetId: external, mode: "s", anchor: broken[0].anchor});
+        await submit(repair.forward, repair.undo);
+        assert.equal((await readRefs())[0].missing, false);
+        console.log("Kernel ordinary references passed: cross-document exclusion, keyword and link lookup, single-occurrence change, undo, redo and broken-target repair.");
     } catch (error) {
         fs.writeFileSync(path.join(dir, "kernel.log"), logs); throw error;
     } finally {kernel.kill();}

@@ -96,7 +96,7 @@ function host(query = async () => []) {
         },
     };
     const editing = loadSource("editing.ts", {siyuan: api, "./document": {}}, {document, window});
-    const Plugin = loadSource("index.ts", {siyuan: api, "./definitions": definitions, "./inline": inline, "./editing": editing,
+    const Plugin = loadSource("index.ts", {siyuan: api, "./definitions": definitions, "./inline": inline, "./editing": editing, "./block-references": {},
         "./document": {DEFAULT_PREFERENCES: {format: "text", definitionFormat: "literal", blockLabel: "caret", renumber: true, superscript: true}}, "./manager": {FootnoteManager: class {}}, "./index.scss": {}}, {
         window, document, Date: HostDate, Node: Element, HTMLElement: Element, NodeFilter: {SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
     }).default;

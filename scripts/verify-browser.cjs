@@ -9,7 +9,7 @@ const {chromium} = require(process.env.FOOTNOTE_PLAYWRIGHT || "playwright");
 const workspace = path.resolve(__dirname, "..");
 const artifacts = process.env.FOOTNOTE_BROWSER_ARTIFACTS || path.join(workspace, "dist", "browser-check");
 
-const modules = Object.fromEntries(["inline", "definitions", "document", "editing", "sidebar", "manager", "index"].map(name => ["./" + name,
+const modules = Object.fromEntries(["inline", "definitions", "document", "editing", "sidebar", "block-references", "block-reference-editor", "manager", "index"].map(name => ["./" + name,
     ts.transpileModule(fs.readFileSync(path.join(workspace, "src", name + ".ts"), "utf8"), {
         compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS},
     }).outputText]));
@@ -120,8 +120,12 @@ function setupHost(modules) {
         }, Plugin: class {constructor() {this.name = "test"; this.app = {};}}, getActiveEditor: () => h.active,
         getAllEditor: () => h.editors.filter(editor => !editor.destroyed), getFrontend: () => h.frontend,
         showMessage: text => h.messages.push(text), confirm: (title, text, callback) => h.confirmations.push({title, text, callback}),
-        fetchSyncPost: async url => {
+        fetchSyncPost: async (url, args) => {
             if (url === "/api/query/sql") return {code: 0, data: []};
+            if (url === "/api/search/searchRefBlock") return {code: 0, data: {blocks: h.targets || []}};
+            if (url === "/api/block/getBlockInfo") return find(h.kernel, args.id)
+                ? {code: 0, data: {rootID: "doc", rootTitle: "测试文档"}} : {code: -1};
+            if (url === "/api/block/getRefText") return {code: 0, data: find(h.kernel, args.id)?.textContent};
             if (h.defer) return new Promise(resolve => {h.finish = () => {h.defer = false; resolve({code: 0, data: {dom: h.kernel.innerHTML}});};});
             return {code: 0, data: {dom: h.kernel.innerHTML}};
         }};
@@ -152,7 +156,8 @@ function setupHost(modules) {
         manualRefresh: editor => h.jumper.manualRefresh(editor.protyle),
         checkDuplicates: anchor => h.jumper.checkDuplicateDefinitions(anchor),
         setJumpEnabled: enabled => h.jumper.setEnabled(enabled),
-        navigate: async id => h.opened.push(id), tablePending: () => false, changed: () => {}});
+        navigate: async (id, reference) => reference ? h.jumper.locateBlockReference(reference) : h.opened.push(id),
+        tablePending: () => false, changed: () => {}});
     h.jumper = new (load("./index").default)();
     h.jumper.footnoteManager = h.manager;
     h.savedSettings = [];
@@ -211,6 +216,46 @@ function setupHost(modules) {
         // add native checkbox padding. The plugin header must stay self-contained.
         await page.addStyleTag({content: `.block__icons:not(:hover) .block__icon{opacity:0;visibility:hidden} svg{fill:currentColor} input[type="checkbox"]{padding:2px;vertical-align:baseline}`});
         await page.evaluate(setupHost, modules);
+
+        await page.evaluate(async () => {
+            const first = "20261208000000-aaaaaaa", next = "20261208000000-bbbbbbb", missing = "20261208000000-ccccccc";
+            const ref = (id, text) => `<span data-type="block-ref" data-id="${id}" data-subtype="s">${text}</span>`;
+            await h.reset(h.block("body", `${ref(first, "重复")} 与 ${ref(first, "重复")} 再看 ${ref("note", "脚注")}`)
+                + h.block("broken", ref(missing, "失效"))
+                + h.block(first, "原块") + h.block(next, "新目标 & 新文字") + h.block("note", "[^1]: 内容"));
+            h.targets = [{id: next, content: "<mark>新目标</mark> &amp; 新文字", hPath: "/候选文档"}];
+        });
+        await page.getByRole("tab", {name: "块引", exact: true}).click();
+        const ordinaryRows = page.locator("[data-block-reference-key]");
+        await page.waitForFunction(() => document.querySelectorAll("[data-block-reference-key]").length === 3);
+        assert.match(await ordinaryRows.nth(2).innerText(), /目标已失效/);
+        const search = page.locator("[data-block-reference-search]");
+        await search.fill("重复");
+        assert.equal(await ordinaryRows.count(), 2);
+        await ordinaryRows.nth(1).locator('[data-reference-action="locate"]').click();
+        await page.waitForFunction(() => document.querySelectorAll('.main [data-type~="block-ref"]')[1]
+            .classList.contains("siyuan-footnote-definition--highlight"));
+        await ordinaryRows.nth(1).getByRole("button", {name: "编辑"}).click();
+        const referenceDialog = page.getByRole("dialog");
+        await referenceDialog.locator("[data-query]").fill("新目标");
+        await referenceDialog.locator("[data-query]").press("Enter");
+        const option = referenceDialog.getByRole("button", {name: /新目标 & 新文字.*候选文档/});
+        await option.click();
+        await referenceDialog.locator("[data-query]").fill("siyuan://blocks/20261208000000-bbbbbbb");
+        await referenceDialog.getByRole("button", {name: "搜索", exact: true}).click();
+        await referenceDialog.getByRole("button", {name: /测试文档/}).click();
+        await referenceDialog.locator("[data-mode]").selectOption("d");
+        await referenceDialog.getByRole("button", {name: "保存", exact: true}).click();
+        await referenceDialog.waitFor({state: "detached"});
+        const updated = page.locator('.main [data-node-id="body"] [data-type~="block-ref"]');
+        assert.equal(await updated.nth(0).getAttribute("data-id"), "20261208000000-aaaaaaa");
+        assert.equal(await updated.nth(1).getAttribute("data-id"), "20261208000000-bbbbbbb");
+        assert.equal(await updated.nth(1).textContent(), "新目标 & 新文字");
+        assert.equal(await updated.nth(2).getAttribute("data-id"), "note");
+        await page.evaluate(() => h.replay(h.transactions.at(-1).undo));
+        assert.equal(await updated.nth(1).getAttribute("data-id"), "20261208000000-aaaaaaa");
+        await page.getByRole("tab", {name: "脚注", exact: true}).click();
+        console.log("Block reference sidebar, search, native target changes and undo passed.");
         assert.equal(await page.locator('[data-superscript]').isChecked(), true);
         const assertMatchingCards = async () => {
             assert.equal(await page.evaluate(() => {
@@ -304,6 +349,8 @@ function setupHost(modules) {
         await assertMatchingCards();
         await page.screenshot({path: path.join(artifacts, "settings-desktop.png"), animations: "disabled"});
         await page.getByRole("tab", {name: "设置", exact: true}).press('ArrowLeft');
+        assert.equal(await page.getByRole("tab", {name: "块引", exact: true}).getAttribute('aria-selected'), 'true');
+        await page.getByRole("tab", {name: "块引", exact: true}).press('ArrowLeft');
         assert.equal(await page.getByRole("tab", {name: "脚注", exact: true}).getAttribute('aria-selected'), 'true');
         await page.waitForFunction(() => h.nativeEditors.length === 1);
         const layout = await page.evaluate(() => ({width: document.querySelector("#dock").getBoundingClientRect().width,

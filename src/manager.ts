@@ -2,6 +2,8 @@ import {Dialog, confirm, fetchSyncPost, getActiveEditor, getAllEditor, getFronte
 import {applyInsertionToEditor, applyNormalizationToEditor, buildDocumentSnapshot, documentContentSignature, DEFAULT_PREFERENCES, DocumentSnapshot, FootnotePreferences, FootnoteTransaction, includeQueuedBlocks, NormalizationOptions, prepareInsertion, prepareMissingDefinition, prepareNormalization, resolveNormalizationOptions} from "./document";
 import {FootnoteSidebar, IncrementalList} from "./sidebar";
 import {flushDocumentEdits} from "./editing";
+import {BlockReference, BlockReferenceEdit, prepareBlockReferenceEdit, readBlockReferences, readBlockReferenceText, searchBlockReferenceTargets, verifyBlockReferenceTarget} from "./block-references";
+import {openBlockReferenceEditor} from "./block-reference-editor";
 
 const DOCK_TYPE = "footnotes";
 let pickerSequence = 0;
@@ -11,7 +13,7 @@ const transactionSignature = (transaction: ReturnType<typeof prepareNormalizatio
     (key, value) => key === "data" && typeof value === "string" ? documentContentSignature(value) : value);
 
 interface ManagerHost {
-    navigate(blockId: string): Promise<void>;
+    navigate(blockId: string, reference?: BlockReference): Promise<void>;
     tablePending(block: HTMLElement): boolean;
     changed(rootId: string): void;
     jumpEnabled(): boolean;
@@ -57,6 +59,7 @@ export class FootnoteManager {
     private snapshot?: DocumentSnapshot;
     private refreshing?: PanelRefresh;
     private insertionDialog?: Dialog;
+    private blockReferenceDialog?: Dialog;
     private manualRefreshPending = false;
     private previousLabels = new Map<string, Map<string, string>>();
 
@@ -70,10 +73,18 @@ export class FootnoteManager {
             config: {position: "RightTop", size: {width: 360, height: 0}, icon: "iconFootnoteJumper", title: "脚注"},
             init: (dock) => {
                 this.cancelPanelRefresh();
+                this.blockReferenceDialog?.destroy();
                 this.visible = false;
                 this.sidebar?.destroy();
                 this.sidebar = new FootnoteSidebar(dock.element as HTMLElement, this.plugin.app, {
                     navigate: (id) => void this.host.navigate(id).catch((error) => this.error(error)),
+                    blockReferencesOpened: () => {
+                        this.revision++;
+                        this.sidebar?.blockReferenceMessage("正在读取块引…");
+                        this.schedule(0, true);
+                    },
+                    locateBlockReference: (ref) => void this.host.navigate(ref.blockId, ref).catch((error) => this.error(error)),
+                    editBlockReference: (ref) => this.editBlockReference(ref),
                     normalize: (options) => void this.normalize(options),
                     repairMissing: (rootId, label) => void this.repairMissing(rootId, label),
                     refresh: () => {
@@ -104,6 +115,7 @@ export class FootnoteManager {
             resize: () => {this.updateVisibility(); this.sidebar?.resize();},
             destroy: () => {
                 this.cancelPanelRefresh();
+                this.blockReferenceDialog?.destroy();
                 this.visibility?.disconnect();
                 this.sidebar?.destroy();
                 this.sidebar = undefined;
@@ -189,6 +201,7 @@ export class FootnoteManager {
         this.pruneDocumentCaches(protyle.block.rootID);
         if (this.main?.protyle !== protyle || this.mainRootId !== protyle.block.rootID) {
             this.cancelPanelRefresh();
+            this.blockReferenceDialog?.destroy();
             this.revision++;
             this.main = protyle.getInstance?.() || getAllEditor().find((editor) => editor.protyle === protyle);
             this.mainRootId = protyle.block.rootID;
@@ -209,6 +222,7 @@ export class FootnoteManager {
         this.pruneDocumentCaches(undefined, event.detail.protyle);
         if (event.detail.protyle !== this.main?.protyle) return;
         this.cancelPanelRefresh();
+        this.blockReferenceDialog?.destroy();
         this.main = undefined;
         this.mainRootId = undefined;
         this.sidebar?.clear();
@@ -226,7 +240,10 @@ export class FootnoteManager {
 
     private readonly handleKernel = (event: CustomEvent<{cmd: string; data?: unknown}>) => {
         if (["transactions", "refresh", "syncFinish"].indexOf(event.detail.cmd) < 0) return;
-        if (event.detail.cmd === "transactions" && !this.affectsMain(event.detail.data)) return;
+        if (event.detail.cmd === "transactions" && !this.affectsMain(event.detail.data)) {
+            if (this.sidebar?.showingBlockReferences) {this.revision++; this.schedule(1000);}
+            return;
+        }
         const transactions = (Array.isArray(event.detail.data) ? event.detail.data : [event.detail.data]) as
             {doOperations?: IOperation[]}[];
         // Undo/redo can replace an entire list or restore its former paragraphs.
@@ -296,6 +313,7 @@ export class FootnoteManager {
         if (editor !== this.main || editor.protyle.block.rootID !== this.mainRootId) {
             this.pruneDocumentCaches(editor.protyle.block.rootID);
             this.cancelPanelRefresh();
+            this.blockReferenceDialog?.destroy();
             this.revision++;
             this.pendingSelection = undefined;
             this.snapshot = undefined;
@@ -418,9 +436,63 @@ export class FootnoteManager {
                 } else if (repair && !snapshot.pending) this.pendingSelection = undefined;
             }
             this.sidebar.render(snapshot, editor.protyle.title?.editElement?.textContent || "当前文档");
+            if (this.sidebar.showingBlockReferences) {
+                const referencesCurrent = () => current() && revision === this.revision && this.sidebar?.showingBlockReferences;
+                try {
+                    const refs = await readBlockReferences(snapshot, editor.protyle.notebookId, referencesCurrent);
+                    if (referencesCurrent()) this.sidebar.renderBlockReferences(refs);
+                } catch (error) {
+                    if (referencesCurrent()) this.sidebar.blockReferenceMessage(error instanceof Error ? error.message : "读取块引失败");
+                }
+            }
         } catch (error) {
-            if (!this.disposed && request === this.request) this.sidebar?.message(error instanceof Error ? error.message : "读取脚注失败");
+            if (!this.disposed && request === this.request) {
+                this.sidebar?.blockReferenceMessage(error instanceof Error ? error.message : "读取块引失败");
+                this.sidebar?.message(error instanceof Error ? error.message : "读取脚注失败");
+            }
         }
+    }
+
+    private editBlockReference(reference: BlockReference) {
+        if (this.busy || this.disposed || this.blockReferenceDialog || this.readonly()) return;
+        this.captureMain();
+        const editor = this.main;
+        if (editor?.protyle.block.rootID !== reference.rootId) return;
+        const dialog = openBlockReferenceEditor(reference, {
+            search: (query) => searchBlockReferenceTargets(query, reference, editor.protyle.notebookId),
+            save: (edit) => this.saveBlockReference(editor, reference, edit, () => this.blockReferenceDialog === dialog),
+            closed: () => {this.blockReferenceDialog = undefined;},
+        });
+        this.blockReferenceDialog = dialog;
+    }
+
+    private async saveBlockReference(editor: Protyle, reference: BlockReference, edit: BlockReferenceEdit, active: () => boolean) {
+        if (this.busy) throw new Error("正在保存其他修改，请重试");
+        if (this.readonly()) throw new Error("当前文档为只读，无法修改块引");
+        const current = () => active() && !this.disposed && this.main === editor && editor.protyle.block.rootID === reference.rootId;
+        const notebook = editor.protyle.notebookId;
+        this.setBusy(true);
+        try {
+            await this.flush(editor);
+            const revision = this.revision;
+            const unchanged = () => current() && this.revision === revision;
+            const snapshot = await this.read(editor, false, unchanged);
+            const refs = await readBlockReferences(snapshot, notebook, unchanged, reference.blockId);
+            const latest = refs.find((ref) => ref.key === reference.key);
+            const newTarget = edit.targetId !== reference.targetId;
+            const info = newTarget ? await verifyBlockReferenceTarget(edit.targetId, notebook) : undefined;
+            const dynamicText = edit.mode === "d" && (newTarget || reference.mode !== "d")
+                ? await readBlockReferenceText(edit.targetId, info?.box || notebook) : undefined;
+            this.assertWritable(editor);
+            if (!unchanged()) throw new Error("正文或文档已改变，请刷新后重试");
+            if (snapshot.pending) throw new Error("文档仍有待保存的块，请等待保存后重试");
+            if (latest?.missing && !newTarget && edit.mode === "d") throw new Error("目标已失效，请重新选择");
+            const transaction = prepareBlockReferenceEdit(reference, latest, edit, dynamicText);
+            if (!transaction.forward.length) return;
+            this.submitDocumentTransaction(editor, transaction, reference.rootId);
+            this.host.changed(reference.rootId);
+            this.schedule(0, true);
+        } finally {this.setBusy(false);}
     }
 
     async normalize(options: NormalizationOptions) {
@@ -532,7 +604,7 @@ export class FootnoteManager {
         finally {this.setBusy(false);}
     }
 
-    private submitDocumentTransaction(editor: Protyle, transaction: FootnoteTransaction, rootId: string) {
+    private submitDocumentTransaction(editor: Protyle, transaction: Pick<FootnoteTransaction, "forward" | "undo">, rootId: string) {
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
         const bookmark = range && {startContainer: range.startContainer, startOffset: range.startOffset,
@@ -833,6 +905,7 @@ export class FootnoteManager {
         if (visible) {this.sidebar.resume(); this.schedule(0, true);}
         else {
             this.cancelPanelRefresh();
+            this.blockReferenceDialog?.destroy();
             this.sidebar?.suspend();
         }
     }
@@ -843,6 +916,7 @@ export class FootnoteManager {
     destroy() {
         this.disposed = true;
         this.cancelPanelRefresh();
+        this.blockReferenceDialog?.destroy();
         this.insertionDialog?.destroy();
         this.insertionDialog = undefined;
         window.clearTimeout(this.timer);

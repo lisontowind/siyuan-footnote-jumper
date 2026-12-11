@@ -12,7 +12,7 @@ const hostStart = hostSource.indexOf("function setupHost(modules) {");
 const hostEnd = hostSource.indexOf("\n(async () =>", hostStart);
 assert.ok(hostStart >= 0 && hostEnd > hostStart, "Browser host was not found");
 const setupHost = new Function(`return (${hostSource.slice(hostStart, hostEnd).trim()});`)();
-const modules = Object.fromEntries(["inline", "definitions", "document", "editing", "sidebar", "manager", "index"].map(name => ["./" + name,
+const modules = Object.fromEntries(["inline", "definitions", "document", "editing", "sidebar", "block-references", "block-reference-editor", "manager", "index"].map(name => ["./" + name,
     ts.transpileModule(fs.readFileSync(path.join(root, "src", name + ".ts"), "utf8"), {
         compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS},
     }).outputText]));

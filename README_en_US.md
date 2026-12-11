@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-Insert, preview, and manage footnotes in SiYuan: follow references from the document, edit footnote content directly in the sidebar, find referring paragraphs, normalize reference styles, switch definition formats, and renumber footnotes.
+Insert, preview, and manage footnotes in SiYuan. Use the sidebar to edit footnotes, find referring paragraphs, normalize styles, switch definition formats, and renumber footnotes. You can also find, locate, and edit ordinary block references from the current document.
 
 The plugin interface currently uses Chinese. The illustrations use English annotations and translated UI labels for this guide. English control names below include the corresponding Chinese labels so you can find them in the interface.
 
@@ -79,7 +79,7 @@ To create a footnote, select **Create a new footnote (新建一条脚注)**. Thi
 
 ### Find and edit in the sidebar
 
-The sidebar has **Footnotes (脚注)** and **Settings (设置)** panels. Footnotes contains number lookup, the footnote list, the original block editor, and referring paragraphs. Settings contains reference preferences, normalization, format checks, and duplicate-number checks. Each panel scrolls independently. Switching panels preserves the selected footnote and editing state; incremental footnote-list rendering pauses while Settings is open.
+The sidebar has **Footnotes (脚注)**, **Block references (块引)**, and **Settings (设置)** tabs. Footnotes contains number lookup, the footnote list, the original block editor, and referring paragraphs. Each tab scrolls independently. Switching tabs preserves the selected footnote and editing state.
 
 The footnote list initially loads 40 items, and referring paragraphs initially load 30. Scrolling near the top or bottom automatically loads adjacent batches without a load button, retaining at most five batches plus the selected footnote. Recycling distant rows preserves the visible position. Counts and full-document format checks always cover the whole document. Refreshing reuses unchanged list items and preserves the scroll position and original block editor. Switching the main document updates the panel; editing in the sidebar does not change which document is being managed.
 
@@ -87,7 +87,7 @@ The footnote list initially loads 40 items, and referring paragraphs initially l
 
 The current document appears at the top. Use Footnotes to find, edit, and navigate; use Settings to save preferences, normalize formats, and check issues.
 
-The top-right corner has an independent **Auto refresh (自动刷新)** toggle and a refresh button, available in both panels and for both reference styles. Auto refresh is enabled by default. While the sidebar is open, it updates the list, reference counts, and format hints after a short delay following edits or synchronization. Closing the sidebar stops automatic full-document reads for the panel. Opening the sidebar, or switching documents while it is visible, reads the current document once. For long documents, disable Auto refresh and use the refresh button as needed. The toggle is saved; enabling it again immediately refreshes once. The refresh button also updates body text markers. Repeated clicks are disabled during refresh, and processing is deferred during Chinese input-method composition.
+The top-right corner has an independent **Auto refresh (自动刷新)** toggle and a refresh button. Auto refresh is enabled by default. While the sidebar is open, it updates the list, reference counts, and format hints after a short delay following edits or synchronization. Closing the sidebar stops automatic full-document reads for the panel. Opening the sidebar, or switching documents while it is visible, reads the current document once. For long documents, disable Auto refresh and use the refresh button as needed. The toggle is saved. Enabling it again immediately refreshes once. The refresh button also updates body text markers. Repeated clicks are disabled during refresh, and processing is deferred during Chinese input-method composition.
 
 Text-marker navigation and hover previews work independently of the panel toggle and can look up footnotes that have not yet loaded.
 
@@ -102,6 +102,14 @@ Text-marker navigation and hover previews work independently of the panel toggle
 Body block references targeting a footnote content paragraph or list item in the current document also count toward reference totals and referring paragraphs.
 
 The panel shows guidance when no document is open or the document has no footnotes. In a document without footnotes, use the slash menu to start adding them. Until you select a footnote, the editor and referring-paragraph area prompt you to choose one.
+
+### Find and edit ordinary block references
+
+Open **Block references (块引)** to see native references from the current document body in document order. The list excludes references inside footnote definitions, references to footnote definitions, hyperlinks, and block embeds. Targets can be in the current document or other documents.
+
+Search by display text or source paragraph. Click the display text to locate that occurrence, or **Open target (打开目标)** to jump to the referenced block. Broken references stay in the list so you can locate them or replace their targets.
+
+Click **Edit (编辑)** to change static display text, switch between static and dynamic mode, or find a new target by keyword, SiYuan block link, or block ID. When you change the target, static references keep their custom text and dynamic references follow the new target. Click **Save (保存)** to update that occurrence. SiYuan's Undo reverses the edit.
 
 ### Save preferences and check formats in Settings
 
@@ -199,7 +207,7 @@ Code, embedded-document content, ordinary block references, and references to ot
 
 ## Installation and updates
 
-Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.14**.
+Extract the release archive `package.zip` into `data/plugins/siyuan-footnote-jumper/` in your SiYuan workspace. When updating, overwrite the plugin files while retaining plugin settings. Restart SiYuan and enable **Footnote Jumper (脚注跳转)** in plugin settings. The current version is **0.2.15**.
 
 This version adds footnote content search, status filters and repair for missing definitions using their original numbers. It also fixes ordinary ordered lists being treated as footnotes, false numbering warnings on native superscript references, and extra zero-width caret characters during undo in SiYuan 3.8.11.
 

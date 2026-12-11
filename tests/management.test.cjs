@@ -70,7 +70,10 @@ function host() {
         }};
     const sidebarModule = compile("sidebar.ts", {siyuan: api, "./document": model}, {...globals, window: hostWindow});
     const editing = compile("editing.ts", {siyuan: api, "./document": model}, {...globals, window: hostWindow});
-    const managerModule = compile("manager.ts", {siyuan: api, "./document": model, "./sidebar": sidebarModule, "./editing": editing}, {
+    const blockReferences = compile("block-references.ts", {siyuan: api, "./document": model, "./inline": inline}, globals);
+    const blockReferenceEditor = compile("block-reference-editor.ts", {siyuan: api}, globals);
+    const managerModule = compile("manager.ts", {siyuan: api, "./document": model, "./sidebar": sidebarModule, "./editing": editing,
+        "./block-references": blockReferences, "./block-reference-editor": blockReferenceEditor}, {
         ...globals, window: hostWindow, CustomEvent: window.CustomEvent,
         MutationObserver: class {observe() {} disconnect() {}},
     });
@@ -101,7 +104,7 @@ function host() {
         setPanelAutoRefresh: (value) => {panelAutoRefresh = value;},
         setJumpEnabled: (enabled) => {jumpEnabled = enabled; manager.updateJumpStyle(enabled);},
         navigate: async (id) => opens.push(id), tablePending: () => false, changed: (id) => changes.push(id)});
-    return {document, model, manager, plugin, api, hostWindow, nativeEditors, messages, confirmations, editing,
+    return {document, model, manager, plugin, api, hostWindow, nativeEditors, messages, confirmations, editing, blockReferences,
         transactions, requests, timers, addEditor, opens, changes, sidebarModule, editors, dialogs,
         snapshot: (html, overlays = [], ignored) => model.buildDocumentSnapshot("doc", html, overlays, ignored),
         setDOM: (html) => {dom = html;}, setActive: (editor) => {active = editor;},
@@ -646,6 +649,51 @@ const orderedList = (id, entries, start = 1) => `<div data-node-id="${id}" data-
     + entries.map(([blockId, content, saved], i) => `<div data-node-id="li-${blockId}" data-type="NodeListItem" data-subtype="o" data-marker="${start + i}." class="li"><div class="protyle-action">${start + i}.</div>`
         + block(blockId, content, "NodeParagraph", saved ? `custom-footnote-label="${saved}"` : "") + `</div>`).join("") + `</div>`;
 const footnoteHeading = () => block("footnote-heading", "脚注", "NodeHeading", 'data-subtype="h2"');
+
+test("ordinary block references omit local and cross-document footnotes and keep broken occurrences", async () => {
+    const h = host();
+    const externalRoot = "20261208000000-aaaaaaa", external = "20261208000000-bbbbbbb";
+    const externalNote = "20261208000000-ccccccc", missing = "20261208000000-ddddddd";
+    const calls = [];
+    h.api.fetchSyncPost = async (url, args) => {
+        calls.push({url, args});
+        if (url === "/api/query/sql") return {code: 0, data: [{id: external, root_id: externalRoot}, {id: externalNote, root_id: externalRoot}]};
+        if (url === "/api/block/getBlockInfo") return {code: -1};
+        return {code: 0, data: {dom: block(external, "普通块") + footnoteHeading()
+            + orderedList("external-list", [[externalNote, "列表脚注"]])}};
+    };
+    const body = block("body", ref("target", "第一处") + ref("local-note", "文字不是编号")
+        + ref(external, "[^1]", "d") + ref(externalNote, "外部脚注")
+        + ref(missing, "[^9]") + ref("target", "第二处") + '<span data-type="a" data-href="siyuan://blocks/target">链接</span>');
+    const snapshot = h.snapshot(body + block("target", "普通块") + block("local-note", "[^1]: " + ref("target", "脚注里的引用")));
+    const refs = await h.blockReferences.readBlockReferences(snapshot);
+    assert.deepEqual(Array.from(refs, (item) => [item.index, item.anchor, item.mode, item.missing]), [
+        [0, "第一处", "s", false], [2, "[^1]", "d", false], [4, "[^9]", "s", true], [5, "第二处", "s", false],
+    ]);
+    assert.equal(calls.filter((call) => call.url === "/api/block/getBlockDOM").length, 1);
+});
+
+test("editing one native block reference preserves neighboring occurrences and supports undo", async () => {
+    const h = host();
+    const body = block("body", ref("target", "重复文字") + '正文 <span data-type="block-ref strong" data-id="target" data-subtype="s">重复文字</span>');
+    const html = body + block("target", "原目标") + block("other", "新目标");
+    const selected = (await h.blockReferences.readBlockReferences(h.snapshot(html)))[1];
+    const current = (await h.blockReferences.readBlockReferences(h.snapshot(html)))[1];
+    const tx = h.blockReferences.prepareBlockReferenceEdit(selected, current, {targetId: "other", mode: "d", anchor: ""}, "新目标");
+    assert.equal(tx.forward.length, 1);
+    assert.equal(tx.forward[0].id, "body");
+    const changed = (await h.blockReferences.readBlockReferences(h.snapshot(tx.forward[0].data + block("target", "") + block("other", ""))));
+    assert.deepEqual(Array.from(changed, (item) => [item.targetId, item.anchor, item.mode]), [
+        ["target", "重复文字", "s"], ["other", "新目标", "d"],
+    ]);
+    assert.match(tx.forward[0].data, /block-ref strong/);
+    assert.equal(h.model.documentContentSignature(tx.undo[0].data), h.model.documentContentSignature(body));
+    const retarget = h.blockReferences.prepareBlockReferenceEdit(selected, current, {targetId: "other", mode: "s", anchor: selected.anchor});
+    assert.match(retarget.forward[0].data, /data-id="other"[^>]*>重复文字/);
+    const newer = (await h.blockReferences.readBlockReferences(h.snapshot(html.replace("正文", "同步编辑"))))[1];
+    assert.throws(() => h.blockReferences.prepareBlockReferenceEdit(selected, newer, {targetId: "other", mode: "s", anchor: "修改"}), /已改变/);
+});
+
 
 function replay(h, html, operations) {
     const root = h.document.createElement("div"); root.innerHTML = html;

@@ -694,3 +694,82 @@
     }
     button:focus-visible { outline: 2px solid var(--b3-theme-primary); outline-offset: 2px; }
 }
+.siyuan-block-reference-panel {
+    [data-block-reference-list] { padding: 0 12px; }
+
+    &__status { padding: 2px 14px 10px; color: var(--footnote-muted); font-size: 12px; }
+
+    &__row {
+        margin-bottom: 8px;
+        border: 1px solid var(--footnote-line);
+        border-radius: var(--footnote-radius);
+        background: var(--b3-theme-background);
+    }
+
+    &__locate {
+        display: grid;
+        gap: 4px;
+        width: 100%;
+        padding: 9px 10px;
+        border: 0;
+        border-radius: var(--footnote-radius);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        overflow-wrap: anywhere;
+        text-align: left;
+        cursor: pointer;
+        &:hover { background: var(--footnote-accent-soft); }
+        strong { display: block; min-width: 0; }
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px 8px;
+        span { flex: 1; color: var(--footnote-muted); font-size: 11px; }
+        .b3-button { min-height: 26px; padding: 2px 8px; }
+    }
+
+    &__actions &__missing { color: var(--b3-theme-error); }
+}
+
+.siyuan-block-reference-editor {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    color: var(--b3-theme-on-background);
+
+    label, &__target { display: grid; gap: 5px; }
+    [hidden], label[hidden] { display: none; }
+    [data-target] { overflow-wrap: anywhere; }
+    &__target button { justify-self: start; }
+    &__search, &__actions { display: flex; gap: 8px; }
+    &__search input { flex: 1; min-width: 0; }
+    &__actions { justify-content: flex-end; }
+    [role="status"]:empty { display: none; }
+    [data-save-status] { color: var(--b3-theme-error); }
+
+    &__results {
+        max-height: min(220px, 32vh);
+        overflow: auto;
+        &:empty { display: none; }
+        button {
+            display: grid;
+            gap: 3px;
+            width: 100%;
+            padding: 7px 9px;
+            border: 0;
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
+            text-align: left;
+            overflow-wrap: anywhere;
+            cursor: pointer;
+            &:hover, &[aria-pressed="true"] { background: var(--b3-theme-primary-lightest); }
+        }
+        small { color: var(--b3-theme-on-surface); }
+    }
+}

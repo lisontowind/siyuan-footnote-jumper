@@ -3,6 +3,7 @@ import {DefinitionCandidate, indexDefinitions, parseDefinition, readDocumentDefi
 import {FootnoteManager} from "./manager";
 import {DEFAULT_PREFERENCES, FootnotePreferences} from "./document";
 import {flushDocumentEdits, TABLE_SAVE_MESSAGE} from "./editing";
+import {BlockReference, findBlockReference} from "./block-references";
 import {isSuperscript, markerIsSuperscript, readMarkers, replaceTextRun, visitInline, wrapTextRun} from "./inline";
 import "./index.scss";
 
@@ -422,7 +423,8 @@ export default class FootnoteJumperPlugin extends Plugin {
             manualRefresh: (editor) => this.manualRefresh(editor.protyle),
             checkDuplicates: (anchor, editor) => void this.checkDuplicateDefinitions(anchor, editor?.protyle),
             setJumpEnabled: (enabled) => this.setEnabled(enabled),
-            navigate: async (blockId) => {
+            navigate: async (blockId, reference) => {
+                if (reference) {await this.locateBlockReference(reference); return;}
                 for (const editor of getAllEditor()) {
                     const element = editor?.protyle?.wysiwyg?.element;
                     if (!element || element.closest("[data-footnote-sidebar]")) continue;
@@ -1628,6 +1630,24 @@ export default class FootnoteJumperPlugin extends Plugin {
             openMobileFileById(this.app, blockId, ["cb-get-hl", "cb-get-context"]);
         } else {
             await openTab({app: this.app, doc: {id: blockId, action: ["cb-get-hl", "cb-get-context"]}});
+        }
+    }
+
+    private async locateBlockReference(reference: BlockReference) {
+        const findSource = () => {
+            const protyle = getActiveEditor()?.protyle;
+            if (protyle?.block?.rootID !== reference.rootId) return undefined;
+            return Array.from(protyle.wysiwyg.element.querySelectorAll<HTMLElement>("[data-node-id]"))
+                .find((block) => block.dataset.nodeId === reference.blockId && !block.closest('[data-type="NodeBlockQueryEmbed"]'));
+        };
+        const source = findSource();
+        if (source) {this.scrollToElement(findBlockReference(source, reference) || source); return;}
+        await this.openBlock(reference.blockId);
+        // Opening a folded or unloaded block can finish before SiYuan renders it.
+        for (let attempt = 0; attempt < 10 && !this.unloaded; attempt++) {
+            const block = findSource();
+            if (block) {this.scrollToElement(findBlockReference(block, reference) || block); return;}
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 100));
         }
     }
 
