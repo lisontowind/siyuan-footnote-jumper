@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-![新版插入弹窗：搜索复用已有脚注，或填写新内容并点击新建脚注](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/01-insert.png)
+![新版插入弹窗：搜索复用已有脚注，或填写新内容并点击新建脚注](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/01-insert.png)
 
 1. 启用插件，打开需要添加脚注的文档。
 2. 在正文段落或标题中输入 `/`，搜索“脚注”“footnote”或“jz”，选择“插入脚注”。
@@ -79,7 +79,7 @@
 
 侧栏有「脚注」「块引」和「设置」三个页签。「脚注」页签集中显示编号定位、脚注列表、原块编辑器和被引段落。各页签独立滚动，切换时保留所选脚注与编辑状态。脚注列表首次加载 40 项，被引段落首次加载 30 项，上下滚动接近列表边缘时自动加载相邻批次，无需点击加载按钮；计数和全文格式检查始终覆盖完整文档。刷新会复用未变化的列表项，保留当前滚动位置与原块编辑器。切换主文档时，面板随之更新；在侧栏编辑不会切换管理对象。
 
-![脚注面板：按编号定位、脚注列表与引用次数、原块编辑和被引段落](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/02-sidebar.png)
+![脚注面板：按编号定位、脚注列表与引用次数、原块编辑和被引段落](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/02-sidebar.png)
 
 面板顶部显示当前文档。“脚注”面板用于查找、编辑与定位；“设置”面板用于保存偏好、整理格式和检查问题。
 
@@ -108,7 +108,7 @@
 
 ### 在“设置”面板保存偏好与检查格式
 
-![设置面板：引用写法、定义格式、块引编号、连续编号、原生上标、统一格式和文档检查](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/07-settings.png)
+![设置面板：引用写法、定义格式、块引编号、连续编号、原生上标、统一格式和文档检查](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/07-settings.png)
 
 - **引用写法**：会记住选择并控制后续插入；切换偏好后，已有内容需点击“统一格式”并确认才转换。
 - **格式整理**：静态块引可选择“定义格式”和“块引编号”，再按需要勾选“连续编号”“引用使用上标”。文本标记固定使用显式定义。
@@ -118,7 +118,7 @@
 
 ## 预览、跳转和返回正文
 
-![文本标记的阅读流程：悬停预览、点击定位脚注、通过返回正文按钮回到原处](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/03-navigation.png)
+![文本标记的阅读流程：悬停预览、点击定位脚注、通过返回正文按钮回到原处](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/03-navigation.png)
 
 开启“脚注跳转样式”后，正文中的文本脚注标记会显示为可点击的上标，悬停时预览脚注内容，点击时定位对应定义。文末尚未加载的长文也可直接预览和跳转，无须先滚动到最后。
 
@@ -146,7 +146,7 @@
 
 格式转换兼容引用中的加粗、斜体、颜色等行内样式。已经使用原生上标的标记不会再次叠加插件的缩小、抬高样式，文本标记仍可跳转和预览；关闭“脚注跳转样式”也会保留已保存的原生上标。
 
-![统一格式前后对照：按正文首次引用顺序连续编号，多处引用共享编号，未引用定义排在末尾](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/04-normalize.png)
+![统一格式前后对照：按正文首次引用顺序连续编号，多处引用共享编号，未引用定义排在末尾](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/04-normalize.png)
 
 如图，乙先被引用，所以由 `[^8]` 变为 `[^1]` 块引；甲随后被引用，变为 `[^2]`。乙的第二处引用仍使用 `[^1]`，未引用定义排在最后。
 
@@ -156,7 +156,7 @@
 
 调整脚注列表的顺序、删除列表项或修改起始编号后，侧栏“设置”面板可能提示“序号已变化，请刷新序号”。点击“刷新序号”，确认后按当前脚注编号更新正文显示，保留引用目标和列表顺序。
 
-![刷新序号前后对照：甲从列表第1项移到第2项，正文块引显示由1更新为2，引用目标与列表顺序不变](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/05-refresh.png)
+![刷新序号前后对照：甲从列表第1项移到第2项，正文块引显示由1更新为2，引用目标与列表顺序不变](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/05-refresh.png)
 
 如图，甲移到列表第二项后，正文块引仍指向甲，但显示编号需要由 `[^1]` 更新为 `[^2]`。“刷新序号”完成这一步，不会把甲重新移回第一项。
 
@@ -184,7 +184,7 @@
 
 全文格式整理会自动结束表格中的编辑选区，并等待思源保存待处理输入后继续；表格仍使用完整保存内容，避免遗漏未加载的行。保存失败或旧版思源无法确认保存完成时，会提示重试。
 
-![表格编辑后的整理流程：自动结束表格编辑，等待原生保存，读取完整文档后核对并确认；保存失败时停止并提示重试](https://cdn.jsdelivr.net/gh/lisontowind/siyuan-footnote-jumper@v0.2.11/assets/guide/06-save.png)
+![表格编辑后的整理流程：自动结束表格编辑，等待原生保存，读取完整文档后核对并确认；保存失败时停止并提示重试](https://cdn.jsdelivr.net/gh/XinJZhou/siyuan-footnote-jumper@v0.2.11/assets/guide/06-save.png)
 
 斜杠插入使用局部事务，无关块的待保存状态不会阻塞弹窗与插入。全文整理通常无须手动移出表格。若提示保存尚未完成，请等待当前编辑保存后重新执行；中文输入时请先完成输入法组合。确认格式整理或块引转换期间，若修改了内容或切换文档，需要重新检查并确认。
 
